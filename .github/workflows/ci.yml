@@ -32,7 +32,7 @@ jobs:
         if: matrix.openscad && runner.os == 'Linux'
         run: |
           . /etc/os-release   # the package repo has to match the runner's Ubuntu release
-          repo=https://download.opensuse.org/repositories/home:/t-paul/xUbuntu_$VERSION_ID
+          repo=https://downloadcontent.opensuse.org/repositories/home:/t-paul/xUbuntu_$VERSION_ID   # origin, not a lagging mirror
           echo "Ubuntu $VERSION_ID: $repo"
           curl -fsSL "$repo/Release.key" | sudo gpg --dearmor -o /usr/share/keyrings/openscad-nightly.gpg
           echo "deb [signed-by=/usr/share/keyrings/openscad-nightly.gpg] $repo/ /" | sudo tee /etc/apt/sources.list.d/openscad-nightly.list

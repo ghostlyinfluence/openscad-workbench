@@ -17,7 +17,9 @@ LABEL org.opencontainers.image.source="https://github.com/ghostlyinfluence/opens
 
 # OpenSCAD development snapshot from the project's nightly package repository
 # (https://openscad.org/downloads.html#snapshots); the Debian release (2021.01) is too old.
-ARG OPENSCAD_REPO=https://download.opensuse.org/repositories/home:/t-paul/Debian_13
+# downloadcontent.opensuse.org is openSUSE's origin server: download.opensuse.org redirects to
+# mirrors that can lag behind the package list. apt still checks the repo's signature.
+ARG OPENSCAD_REPO=https://downloadcontent.opensuse.org/repositories/home:/t-paul/Debian_13
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl gnupg git fonts-liberation2 \
  && curl -fsSL "$OPENSCAD_REPO/Release.key" | gpg --dearmor -o /usr/share/keyrings/openscad-nightly.gpg \

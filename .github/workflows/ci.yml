@@ -31,11 +31,15 @@ jobs:
       - name: Install OpenSCAD (Linux, nightly package)
         if: matrix.openscad && runner.os == 'Linux'
         run: |
-          repo=https://download.opensuse.org/repositories/home:/t-paul/xUbuntu_24.04
+          . /etc/os-release   # the package repo has to match the runner's Ubuntu release
+          repo=https://download.opensuse.org/repositories/home:/t-paul/xUbuntu_$VERSION_ID
+          echo "Ubuntu $VERSION_ID: $repo"
           curl -fsSL "$repo/Release.key" | sudo gpg --dearmor -o /usr/share/keyrings/openscad-nightly.gpg
           echo "deb [signed-by=/usr/share/keyrings/openscad-nightly.gpg] $repo/ /" | sudo tee /etc/apt/sources.list.d/openscad-nightly.list
-          sudo apt-get update -q
-          sudo apt-get install -y -q openscad-nightly xvfb
+          for try in 1 2 3 4 5; do
+            sudo apt-get update -q && sudo apt-get install -y -q openscad-nightly xvfb && break
+            [ "$try" = 5 ] && exit 1; echo "retrying (package mirror busy?)"; sleep 30
+          done
           openscad-nightly --version
       - name: Install OpenSCAD (Windows, snapshot zip)
         if: matrix.openscad && runner.os == 'Windows'

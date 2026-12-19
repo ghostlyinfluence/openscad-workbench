@@ -120,6 +120,12 @@ class AppsTest(unittest.TestCase):
         apps.bambu_command()
         apps.openscad_problem()
 
+    def test_no_opengl_is_recognised(self):
+        from openscad_workbench.build import no_opengl
+        self.assertTrue(no_opengl(["ERROR: Framebuffer Objects not supported"]))
+        self.assertTrue(no_opengl(["Can't create OpenGL OffscreenView. Code: 0"]))
+        self.assertFalse(no_opengl(["ERROR: Parser error in file x.scad, line 3"]))
+
 
 @unittest.skipIf(apps.openscad_problem(), "needs an OpenSCAD development snapshot")
 class BuildTest(unittest.TestCase):

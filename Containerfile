@@ -22,8 +22,10 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl gnupg git fonts-liberation2 \
  && curl -fsSL "$OPENSCAD_REPO/Release.key" | gpg --dearmor -o /usr/share/keyrings/openscad-nightly.gpg \
  && echo "deb [signed-by=/usr/share/keyrings/openscad-nightly.gpg] $OPENSCAD_REPO/ /" > /etc/apt/sources.list.d/openscad-nightly.list \
- && apt-get update \
- && apt-get install -y --no-install-recommends openscad-nightly \
+ && for try in 1 2 3 4 5; do \
+      apt-get update && apt-get install -y --no-install-recommends openscad-nightly && break; \
+      [ "$try" = 5 ] && exit 1; echo "retrying (package mirror busy?)"; sleep 30; \
+    done \
  && apt-get purge -y gnupg && apt-get autoremove -y \
  && rm -rf /var/lib/apt/lists/*
 

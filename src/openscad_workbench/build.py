@@ -129,6 +129,16 @@ def size_report(summary, bed):
     return text, fits
 
 
+# OpenSCAD's answer when the machine can't draw offscreen (no GPU / OpenGL driver:
+# virtual machines, remote desktop, CI runners, a Linux box with no display).
+NO_GL_RE = re.compile(r"Framebuffer Objects not supported|OpenGL|GL context|GLX|"
+                      r"OffscreenView|offscreen|Can't open display|cannot open display", re.I)
+
+
+def no_opengl(msgs) -> bool:
+    return any(NO_GL_RE.search(m) for m in msgs)
+
+
 def render_png(ws: Workspace, src: Path, out: Path, view="iso", size="1200,900", axes=False):
     rx, ry, rz = VIEWS[view]
     extra = ["--render", "--autocenter", "--viewall", f"--imgsize={size}",
@@ -166,6 +176,12 @@ def build_file(ws: Workspace, src: Path, fmt="stl", force=False, strict=False, o
         show_msgs(msgs, echo=not ok)
     if png_out and not failed:
         ok, msgs, _ = render_png(ws, src, png_out)
+        if not ok and no_opengl(msgs):
+            # the model itself is fine; only the preview picture can't be drawn here
+            print(f"{C_YEL}skip{C_OFF} {ws.rel(png_out)}  {C_DIM}(no OpenGL on this machine: "
+                  f"preview pictures need a graphics driver){C_OFF}")
+            show_msgs([m for m in msgs if m.startswith(("ERROR", "Can't"))][:1], echo=False)
+            return failed
         print(f"{C_GRN if ok else C_RED}{'ok' if ok else 'FAIL'}{C_OFF}   {ws.rel(png_out)}")
         show_msgs(msgs, echo=False)
         failed += not ok

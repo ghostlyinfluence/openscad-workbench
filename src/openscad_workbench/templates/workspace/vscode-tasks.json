@@ -1,0 +1,181 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "OpenSCAD: 3D viewer",
+      "type": "process",
+      "command": "wb",
+      "args": [
+        "view"
+      ],
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent"
+      }
+    },
+    {
+      "label": "OpenSCAD: build current file",
+      "type": "process",
+      "command": "wb",
+      "args": [
+        "build",
+        "--force",
+        "${file}"
+      ],
+      "problemMatcher": {
+        "owner": "openscad",
+        "fileLocation": [
+          "autoDetect",
+          "${workspaceFolder}"
+        ],
+        "pattern": {
+          "regexp": "^\\s*(?:\\u001b\\[\\d+m)?(ERROR|WARNING): (.*?) in file (.+?), line (\\d+)",
+          "severity": 1,
+          "message": 2,
+          "file": 3,
+          "line": 4
+        }
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      }
+    },
+    {
+      "label": "OpenSCAD: build current file (3MF)",
+      "type": "process",
+      "command": "wb",
+      "args": [
+        "build",
+        "--force",
+        "--format",
+        "3mf",
+        "${file}"
+      ],
+      "problemMatcher": {
+        "owner": "openscad",
+        "fileLocation": [
+          "autoDetect",
+          "${workspaceFolder}"
+        ],
+        "pattern": {
+          "regexp": "^\\s*(?:\\u001b\\[\\d+m)?(ERROR|WARNING): (.*?) in file (.+?), line (\\d+)",
+          "severity": 1,
+          "message": 2,
+          "file": 3,
+          "line": 4
+        }
+      },
+      "group": "build"
+    },
+    {
+      "label": "OpenSCAD: 4-angle preview PNGs of current file",
+      "type": "process",
+      "command": "wb",
+      "args": [
+        "views",
+        "${file}"
+      ],
+      "problemMatcher": {
+        "owner": "openscad",
+        "fileLocation": [
+          "autoDetect",
+          "${workspaceFolder}"
+        ],
+        "pattern": {
+          "regexp": "^\\s*(?:\\u001b\\[\\d+m)?(ERROR|WARNING): (.*?) in file (.+?), line (\\d+)",
+          "severity": 1,
+          "message": 2,
+          "file": 3,
+          "line": 4
+        }
+      }
+    },
+    {
+      "label": "OpenSCAD: watch current file",
+      "type": "process",
+      "command": "wb",
+      "args": [
+        "watch",
+        "${file}"
+      ],
+      "problemMatcher": {
+        "owner": "openscad",
+        "fileLocation": [
+          "autoDetect",
+          "${workspaceFolder}"
+        ],
+        "pattern": {
+          "regexp": "^\\s*(?:\\u001b\\[\\d+m)?(ERROR|WARNING): (.*?) in file (.+?), line (\\d+)",
+          "severity": 1,
+          "message": 2,
+          "file": 3,
+          "line": 4
+        },
+        "background": {
+          "activeBegin": true,
+          "beginsPattern": "change detected|^watching",
+          "endsPattern": "\\.png\\s*$"
+        }
+      },
+      "isBackground": true
+    },
+    {
+      "label": "OpenSCAD: open current file in GUI",
+      "type": "process",
+      "command": "wb",
+      "args": [
+        "gui",
+        "${file}"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "OpenSCAD: send current file to Bambu Studio",
+      "type": "process",
+      "command": "wb",
+      "args": [
+        "bambu",
+        "${file}"
+      ],
+      "problemMatcher": {
+        "owner": "openscad",
+        "fileLocation": [
+          "autoDetect",
+          "${workspaceFolder}"
+        ],
+        "pattern": {
+          "regexp": "^\\s*(?:\\u001b\\[\\d+m)?(ERROR|WARNING): (.*?) in file (.+?), line (\\d+)",
+          "severity": 1,
+          "message": 2,
+          "file": 3,
+          "line": 4
+        }
+      }
+    },
+    {
+      "label": "OpenSCAD: check all models",
+      "type": "process",
+      "command": "wb",
+      "args": [
+        "check"
+      ],
+      "problemMatcher": {
+        "owner": "openscad",
+        "fileLocation": [
+          "autoDetect",
+          "${workspaceFolder}"
+        ],
+        "pattern": {
+          "regexp": "^\\s*(?:\\u001b\\[\\d+m)?(ERROR|WARNING): (.*?) in file (.+?), line (\\d+)",
+          "severity": 1,
+          "message": 2,
+          "file": 3,
+          "line": 4
+        }
+      },
+      "group": "test"
+    }
+  ]
+}

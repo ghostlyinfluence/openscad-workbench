@@ -1,0 +1,5 @@
+*.scad text eol=lf
+*.py   text eol=lf
+*.html text eol=lf
+*.md   text eol=lf
+src/openscad_workbench/scad/BOSL2/** linguist-vendored=true

@@ -1,0 +1,30 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.11", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Unit tests (OpenSCAD tests skip themselves)
+        run: python -m unittest discover -s tests -v
+      - name: Install the wb command and make a workspace
+        shell: bash
+        run: |
+          python -m pip install .
+          wb --version
+          wb printers
+          wb init "$RUNNER_TEMP/demo ws" --printer bambu-x1c
+          cd "$RUNNER_TEMP/demo ws"
+          wb doctor || true   # no OpenSCAD on the runner: reports it, exits non-zero

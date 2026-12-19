@@ -1,0 +1,7 @@
+# build cache (deps, inspection views, slicer 3MFs, viewer meshes)
+.cache/
+# per-machine paths; recreate with `wb vscode`
+.vscode/settings.json
+.DS_Store
+Thumbs.db
+__pycache__/

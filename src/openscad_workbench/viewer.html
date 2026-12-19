@@ -1,0 +1,1200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3D models</title>
+<style>
+  :root {
+    --bg: #15181c; --panel: #1d2126; --panel2: #252a30; --line: #323840;
+    --text: #e4e7ea; --dim: #8f98a1; --accent: #5aa2f0; --warn: #e8b14a; --err: #f06a5f; --ok: #6cc28a;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+  button { font: inherit; color: var(--text); background: var(--panel2); border: 1px solid var(--line);
+    border-radius: 6px; padding: 4px 9px; cursor: pointer; }
+  button:hover { border-color: #4a525b; }
+  button[aria-pressed="true"] { background: #2d4b6e; border-color: var(--accent); }
+  button:disabled { opacity: .45; cursor: default; }
+  #app { display: grid; grid-template-columns: 240px 1fr 230px; grid-template-rows: minmax(0, 1fr); height: 100vh; }
+  aside { background: var(--panel); overflow: auto; display: flex; flex-direction: column; min-height: 0; }
+  #left { border-right: 1px solid var(--line); }
+  #right { border-left: 1px solid var(--line); }
+  aside h2 { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
+    color: var(--dim); margin: 14px 12px 6px; }
+  aside h1 { font-size: 14px; margin: 12px 12px 4px; }
+  .project { margin: 2px 8px 8px; }
+  .project-name { font-weight: 600; padding: 4px 4px 2px; }
+  .file-name { color: var(--dim); font-size: 12px; padding: 2px 4px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 4px 4px; }
+  .chip { padding: 2px 8px; border-radius: 999px; font-size: 12px; background: transparent; }
+  .chip.active { background: #2d4b6e; border-color: var(--accent); }
+  #conn { margin-top: auto; padding: 10px 12px; color: var(--dim); font-size: 12px; border-top: 1px solid var(--line); }
+  #conn .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--dim); margin-right: 6px; }
+  #conn.live .dot { background: var(--ok); }
+  #conn.down .dot { background: var(--err); }
+  #stage { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+  #c { display: block; width: 100%; height: 100%; }
+  #stage.measuring #c { cursor: crosshair; }
+  .bar { position: absolute; display: flex; gap: 4px; align-items: center; flex-wrap: wrap;
+    background: rgba(29, 33, 38, .92); border: 1px solid var(--line); border-radius: 8px; padding: 5px; }
+  .bar .sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 3px; }
+  .bar .lbl { color: var(--dim); font-size: 12px; margin: 0 2px 0 4px; }
+  #overlay { position: absolute; top: 10px; left: 10px; right: 10px; display: flex; flex-direction: column;
+    gap: 6px; pointer-events: none; }
+  #overlay > * { pointer-events: auto; }
+  #overlay .bar { position: static; }
+  #overlay-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 6px; pointer-events: none; }
+  #overlay-row > * { pointer-events: auto; }
+  #section-bar input[type=range] { width: 260px; }
+  #section-val { min-width: 110px; font-variant-numeric: tabular-nums; }
+  #readout { margin-left: auto; font-variant-numeric: tabular-nums; padding: 7px 10px; display: block; }
+  @media (max-width: 1100px) { #app { grid-template-columns: 190px 1fr 190px; } }
+  #readout b { font-size: 15px; }
+  #status { position: absolute; left: 10px; bottom: 10px; color: var(--dim); font-size: 12px;
+    background: rgba(21, 24, 28, .75); padding: 4px 8px; border-radius: 6px; font-variant-numeric: tabular-nums; }
+  #status .bad { color: var(--err); }
+  #status .good { color: var(--ok); }
+  #messages { position: absolute; left: 10px; right: 10px; bottom: 44px; max-height: 32%; overflow: auto;
+    background: rgba(29, 33, 38, .96); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
+    font: 12px/1.45 ui-monospace, Menlo, monospace; }
+  #messages.error { border-color: var(--err); }
+  #messages .title { font: 600 13px -apple-system, sans-serif; margin-bottom: 4px; }
+  #messages .e { color: var(--err); } #messages .w { color: var(--warn); } #messages .t { color: var(--dim); }
+  #loading { position: absolute; top: 60px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px;
+    align-items: center; background: rgba(29, 33, 38, .95); border: 1px solid var(--line); border-radius: 999px; padding: 5px 12px; }
+  .spinner { width: 14px; height: 14px; border: 2px solid var(--line); border-top-color: var(--accent);
+    border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--dim); pointer-events: none; }
+  #measure-label { position: absolute; pointer-events: none; background: #ffd84a; color: #111; font-weight: 600;
+    font-size: 12px; padding: 1px 6px; border-radius: 4px; transform: translate(-50%, -130%); white-space: nowrap; }
+  #toast { position: absolute; top: 60px; right: 10px; background: var(--panel2); border: 1px solid var(--line);
+    border-radius: 8px; padding: 6px 10px; max-width: 340px; }
+  .part { display: flex; align-items: center; gap: 8px; padding: 4px 12px; cursor: pointer; user-select: none; }
+  .part:hover { background: var(--panel2); }
+  .part.off { opacity: .4; }
+  .part .sw { width: 14px; height: 14px; border-radius: 3px; flex: none; border: 1px solid rgba(255,255,255,.15); }
+  .part .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .part .n { color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .row { display: flex; gap: 6px; padding: 4px 12px; flex-wrap: wrap; }
+  .hint { color: var(--dim); font-size: 12px; padding: 0 12px; }
+  .keys { color: var(--dim); font-size: 12px; padding: 0 12px 12px; display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; }
+  .keys kbd { font: 11px ui-monospace, Menlo, monospace; background: var(--panel2); border: 1px solid var(--line);
+    border-radius: 4px; padding: 0 5px; color: var(--text); justify-self: start; }
+  #demo-bar { left: 50%; bottom: 14px; transform: translateX(-50%); width: max-content; max-width: calc(100% - 20px);
+    flex-wrap: nowrap; gap: 6px; transition: opacity .4s; }
+  #demo-bar button { white-space: nowrap; }
+  #demo-caption { min-width: 230px; padding: 0 4px; white-space: nowrap; }
+  #demo-progress { width: 150px; height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; }
+  #demo-progress > div { height: 100%; width: 0; background: var(--accent); }
+  #demo-rec { color: var(--err); font-weight: 600; font-size: 12px; white-space: nowrap; }
+  body.demo-playing #overlay, body.demo-playing #status, body.demo-playing #measure-label { display: none; }
+  body.demo-clean #app { grid-template-columns: 1fr; }
+  body.demo-clean aside, body.demo-clean #messages { display: none; }
+  body.demo-idle #demo-bar { opacity: 0; }
+  body.demo-idle #stage { cursor: none; }
+  [hidden] { display: none !important; }
+</style>
+<script type="importmap">
+{ "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="app">
+  <aside id="left">
+    <h1 id="ws-name">3D models</h1>
+    <div id="models"></div>
+    <div id="conn"><span class="dot"></span><span id="conn-text">connecting…</span></div>
+  </aside>
+
+  <main id="stage">
+    <canvas id="c"></canvas>
+    <div id="empty">Loading models…</div>
+
+    <div id="overlay">
+    <div id="toolbar" class="bar">
+      <button data-view="fit" title="Fit to window (F)">Fit</button>
+      <button data-view="iso" title="Isometric (1)">Iso</button>
+      <button data-view="front" title="Front (2)">Front</button>
+      <button data-view="top" title="Top (3)">Top</button>
+      <button data-view="right" title="Right (4)">Right</button>
+      <span class="sep"></span>
+      <button id="t-edges" aria-pressed="true" title="Outline edges (E)">Edges</button>
+      <button id="t-ortho" aria-pressed="false" title="Orthographic camera, no perspective (O)">Ortho</button>
+      <button id="t-bed" aria-pressed="true" title="Printer bed outline in print views (B)">Bed</button>
+      <span class="sep"></span>
+      <span class="lbl">Slice</span>
+      <button data-axis="x" aria-pressed="false" title="Slice along X (X)">X</button>
+      <button data-axis="y" aria-pressed="false" title="Slice along Y (Y)">Y</button>
+      <button data-axis="z" aria-pressed="false" title="Slice along Z (Z)">Z</button>
+      <span class="sep"></span>
+      <button id="t-measure" aria-pressed="false" title="Click two points to measure (M)">Measure</button>
+      <span class="sep"></span>
+      <button id="t-demo" title="Play a guided tour of the model (P)">▶ Demo</button>
+    </div>
+
+    <div id="overlay-row">
+    <div id="section-bar" class="bar" hidden>
+      <span class="lbl">Cut</span>
+      <input id="section-range" type="range" min="0" max="1000" value="500">
+      <span id="section-val"></span>
+      <button id="section-flip" title="Keep the other side">Flip</button>
+      <button id="section-off" title="Turn slicing off">Off</button>
+    </div>
+
+    <div id="readout" class="bar" hidden></div>
+    </div>
+    </div>
+    <div id="measure-label" hidden></div>
+    <div id="loading" hidden><div class="spinner"></div><span>Rendering…</span></div>
+    <div id="messages" hidden></div>
+    <div id="toast" hidden></div>
+    <div id="status"></div>
+    <div id="demo-bar" class="bar" hidden>
+      <button id="demo-pause" title="Pause and look around (Space)">❚❚ Pause</button>
+      <button id="demo-stop" title="Stop the demo (Esc)">■ Stop</button>
+      <span id="demo-rec" hidden>● REC</span>
+      <span id="demo-caption"></span>
+      <div id="demo-progress"><div></div></div>
+    </div>
+  </main>
+
+  <aside id="right">
+    <h2>Parts</h2>
+    <div id="parts"></div>
+    <div class="row"><button id="show-all">Show all</button></div>
+    <div class="hint">Click to hide or show. Double-click to show only that one.</div>
+
+    <h2>Colors</h2>
+    <div class="row">
+      <button id="c-auto" aria-pressed="true" title="Assembly: model colors. Print views: one color per part.">Auto</button>
+      <button id="c-model" aria-pressed="false">Model</button>
+      <button id="c-part" aria-pressed="false">By part</button>
+    </div>
+
+    <h2>Demo</h2>
+    <div class="row">
+      <button id="demo-play" title="Play a guided tour of the model (P)">▶ Play</button>
+      <button id="demo-record" title="Play the tour once and save it as a video file">● Record video</button>
+    </div>
+    <div class="row">
+      <button data-speed="0.5" aria-pressed="false">Slow</button>
+      <button data-speed="1" aria-pressed="true">Normal</button>
+      <button data-speed="2" aria-pressed="false">Fast</button>
+    </div>
+    <div class="row">
+      <button id="demo-loop" aria-pressed="true" title="Start over when the tour ends">Loop</button>
+      <button id="demo-clean" aria-pressed="true" title="Hide the side panels while playing">Hide panels</button>
+    </div>
+    <div class="hint">A tour: spin around, front / side / top, a cut through the middle, then each part.
+      Click the model or press Space to pause and look around.</div>
+
+    <h2 class="actions">Open in</h2>
+    <div class="row actions">
+      <button id="open-gui">OpenSCAD</button>
+      <button id="open-bambu">Bambu Studio</button>
+    </div>
+
+    <h2>Mouse &amp; keys</h2>
+    <div class="keys">
+      <kbd>drag</kbd><span>rotate</span>
+      <kbd>right-drag</kbd><span>pan</span>
+      <kbd>scroll</kbd><span>zoom</span>
+      <kbd>F</kbd><span>fit</span>
+      <kbd>1–4</kbd><span>iso, front, top, right</span>
+      <kbd>X Y Z</kbd><span>slice along an axis</span>
+      <kbd>M</kbd><span>measure</span>
+      <kbd>P</kbd><span>play the demo</span>
+      <kbd>Space</kbd><span>pause / resume the demo</span>
+      <kbd>Esc</kbd><span>stop the demo, clear measurement</span>
+      <kbd>E O B</kbd><span>edges, ortho, bed</span>
+    </div>
+  </aside>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+THREE.Object3D.DEFAULT_UP.set(0, 0, 1);  // OpenSCAD is Z-up
+
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => [...document.querySelectorAll(s)];
+const escHtml = (t) => String(t).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+const PALETTE = ['#5b8fd6', '#e8a33d', '#6cc28a', '#d76a8f', '#9a7fe0', '#4cc3c9', '#d9c457', '#e07c55', '#8fa3b8', '#b58a63'];
+const UNCOLORED = '#8fa9c7';
+const AXES = { x: new THREE.Vector3(1, 0, 0), y: new THREE.Vector3(0, 1, 0), z: new THREE.Vector3(0, 0, 1) };
+const VIEW_DIRS = {
+  iso: new THREE.Vector3(1, -1.25, 0.95),
+  front: new THREE.Vector3(0, -1, 0),
+  top: new THREE.Vector3(0, -0.0001, 1),
+  right: new THREE.Vector3(1, 0, 0),
+};
+
+// ---------------------------------------------------------------- scene
+const stage = $('#stage');
+const canvas = $('#c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.localClippingEnabled = true;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x15181c);
+
+const persp = new THREE.PerspectiveCamera(35, 1, 0.1, 1e5);
+const ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, -1e5, 1e5);
+let camera = persp;
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true;
+controls.dampingFactor = 0.18;
+controls.screenSpacePanning = true;
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x2c3036, 1.15));
+const headlight = new THREE.DirectionalLight(0xffffff, 1.5);
+scene.add(headlight, headlight.target);
+const fill = new THREE.DirectionalLight(0xffffff, 0.45);
+fill.position.set(-1, -2, 3);
+scene.add(fill);
+
+const modelGroup = new THREE.Group();
+const helperGroup = new THREE.Group();
+const measureGroup = new THREE.Group();
+scene.add(modelGroup, helperGroup, measureGroup);
+
+const clipPlane = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0);
+
+const state = {
+  models: [], bed: [256, 256, 250],
+  printer: 'printer', workspace: '3D models',
+  file: null, view: null, entries: [], parts: [], bbox: null,
+  hidden: new Set(), colorMode: 'auto',
+  edges: true, ortho: false, showBed: true,
+  section: { axis: null, t: 0.5, flip: false },
+  measure: { on: false, pts: [] },
+  loadSeq: 0, abort: null, everLoaded: new Set(),
+};
+
+// ---------------------------------------------------------------- data
+async function loadModels() {
+  const r = await fetch('/api/models');
+  const j = await r.json();
+  state.models = j.models;
+  state.bed = j.bed || state.bed;
+  state.printer = j.printer || 'printer';
+  state.workspace = j.workspace || '3D models';
+  $('#ws-name').textContent = state.workspace;
+  $$('.actions').forEach((el) => { el.hidden = !j.actions; });
+  renderModelList();
+}
+
+function renderModelList() {
+  const box = $('#models');
+  box.innerHTML = '';
+  const byProject = new Map();
+  for (const m of state.models) {
+    if (!byProject.has(m.project)) byProject.set(m.project, []);
+    byProject.get(m.project).push(m);
+  }
+  for (const [project, files] of byProject) {
+    const p = document.createElement('div');
+    p.className = 'project';
+    p.innerHTML = `<div class="project-name"></div>`;
+    p.firstChild.textContent = project;
+    for (const m of files) {
+      if (files.length > 1) {
+        const f = document.createElement('div');
+        f.className = 'file-name';
+        f.textContent = m.name + '.scad';
+        p.appendChild(f);
+      }
+      const chips = document.createElement('div');
+      chips.className = 'chips';
+      for (const v of m.views) {
+        const b = document.createElement('button');
+        b.className = 'chip' + (m.file === state.file && v.id === state.view ? ' active' : '');
+        b.textContent = v.label;
+        b.onclick = () => select(m.file, v.id);
+        chips.appendChild(b);
+      }
+      p.appendChild(chips);
+    }
+    box.appendChild(p);
+  }
+  if (!state.models.length) $('#empty').textContent = 'No models in projects/ yet.';
+}
+
+function select(file, view) {
+  if (demo.active) stopDemo();
+  state.file = file;
+  state.view = view;
+  state.hidden.clear();
+  clearMeasure();
+  history.replaceState(null, '', `#file=${encodeURIComponent(file)}&view=${encodeURIComponent(view)}`);
+  const m = state.models.find((x) => x.file === file);
+  document.title = `${m ? m.name : file} · ${view} — ${state.workspace}`;
+  renderModelList();
+  loadMesh();
+}
+
+async function loadMesh() {
+  if (!state.file) return;
+  const key = `${state.file}|${state.view}`;
+  const refit = !state.everLoaded.has(key);
+  const seq = ++state.loadSeq;
+  state.abort?.abort();
+  state.abort = new AbortController();
+  const spin = setTimeout(() => { if (seq === state.loadSeq) $('#loading').hidden = false; }, 150);
+  try {
+    const url = `/api/mesh?file=${encodeURIComponent(state.file)}&view=${encodeURIComponent(state.view)}`;
+    const r = await fetch(url, { signal: state.abort.signal });
+    const j = await r.json();
+    if (seq !== state.loadSeq) return;
+    if (j.error) { showMessages([`ERROR: ${j.error}`], false, false); return; }
+    showMessages(j.messages, j.ok, j.stale);
+    if (j.entries.length) {
+      state.entries = j.entries;
+      buildMeshes();
+      $('#empty').hidden = true;
+      if (refit) { setView('iso'); state.everLoaded.add(key); }
+    }
+    updateStatus(j);
+  } catch (e) {
+    if (e.name !== 'AbortError') showMessages([`ERROR: ${e.message}`], false, false);
+  } finally {
+    clearTimeout(spin);
+    if (seq === state.loadSeq) $('#loading').hidden = true;
+  }
+}
+
+// ---------------------------------------------------------------- meshes
+function disposeGroup(g) {
+  g.traverse((o) => {
+    if (o.geometry && !o.userData.sharedGeometry) o.geometry.dispose();
+    if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => m.dispose());
+  });
+  g.clear();
+}
+
+function effectiveColorMode() {
+  if (state.colorMode !== 'auto') return state.colorMode;
+  return state.view === 'assembly' ? 'model' : 'part';
+}
+
+function buildMeshes() {
+  disposeGroup(modelGroup);
+  const objects = [...new Set(state.entries.map((e) => e.object))];
+  const multiObject = objects.length > 1;
+  const mode = effectiveColorMode();
+  state.parts = state.entries.map((e, i) => {
+    const rank = objects.indexOf(e.object);
+    let label;
+    if (multiObject) label = `Part ${rank + 1}`;
+    else if (e.material === 'Default') label = 'Model';
+    else label = e.color ? `${e.material} ${e.color.toUpperCase()}` : e.material;
+    if (multiObject && state.entries.filter((x) => x.object === e.object).length > 1) label += ` · ${e.material}`;
+    const color = mode === 'model' ? (e.color || UNCOLORED) : PALETTE[(multiObject ? rank : i) % PALETTE.length];
+    return { key: `${e.object}:${e.material}`, label, color, tris: e.indices.length / 3, entry: e };
+  });
+  for (const part of state.parts) {
+    const e = part.entry;
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.Float32BufferAttribute(e.vertices, 3));
+    geom.setIndex(e.indices);
+    geom.computeBoundingBox();
+    geom.computeBoundingSphere();
+    const c = new THREE.Color(part.color);
+    const front = new THREE.Mesh(geom, new THREE.MeshStandardMaterial({
+      color: c, roughness: 0.6, metalness: 0.05, flatShading: true,
+      polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+    }));
+    const back = new THREE.Mesh(geom, new THREE.MeshBasicMaterial({ color: c.clone().multiplyScalar(0.55), side: THREE.BackSide }));
+    back.userData.sharedGeometry = true;
+    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geom, 28),
+      new THREE.LineBasicMaterial({ color: 0x0b0d10, transparent: true, opacity: 0.6 }));
+    const g = new THREE.Group();
+    g.add(front, back, edges);
+    g.userData = { part, front, back, edges };
+    part.group = g;
+    modelGroup.add(g);
+  }
+  applyDisplay();
+  renderPartsList();
+}
+
+function visibleGroups() {
+  return modelGroup.children.filter((g) => !state.hidden.has(g.userData.part.key));
+}
+
+function computeBBox() {
+  const box = new THREE.Box3();
+  for (const g of visibleGroups()) box.union(g.userData.front.geometry.boundingBox);
+  state.bbox = box.isEmpty() ? null : box;
+}
+
+function applyDisplay() {
+  const slicing = !!state.section.axis;
+  for (const g of modelGroup.children) {
+    const { part, front, back, edges } = g.userData;
+    g.visible = !state.hidden.has(part.key);
+    edges.visible = state.edges;
+    back.visible = slicing;
+    for (const m of [front.material, back.material, edges.material]) {
+      m.clippingPlanes = slicing ? [clipPlane] : null;
+      m.needsUpdate = true;
+    }
+  }
+  computeBBox();
+  updateSection();
+  updateHelpers();
+}
+
+function renderPartsList() {
+  const box = $('#parts');
+  box.innerHTML = '';
+  for (const part of state.parts) {
+    const row = document.createElement('div');
+    row.className = 'part' + (state.hidden.has(part.key) ? ' off' : '');
+    row.innerHTML = `<span class="sw"></span><span class="name"></span><span class="n"></span>`;
+    row.querySelector('.sw').style.background = part.color;
+    row.querySelector('.name').textContent = part.label;
+    row.querySelector('.n').textContent = part.tris.toLocaleString();
+    row.title = `${part.tris.toLocaleString()} triangles`;
+    let clickTimer = null;
+    row.onclick = () => {
+      clearTimeout(clickTimer);
+      clickTimer = setTimeout(() => {
+        state.hidden.has(part.key) ? state.hidden.delete(part.key) : state.hidden.add(part.key);
+        applyDisplay(); renderPartsList();
+      }, 220);
+    };
+    row.ondblclick = () => {
+      clearTimeout(clickTimer);
+      state.hidden = new Set(state.parts.filter((p) => p !== part).map((p) => p.key));
+      applyDisplay(); renderPartsList();
+    };
+    box.appendChild(row);
+  }
+}
+
+// ---------------------------------------------------------------- helpers (bed, grid)
+function bedFits(size) {
+  const [bx, by, bz] = state.bed;
+  return ((size.x <= bx && size.y <= by) || (size.y <= bx && size.x <= by)) && size.z <= bz;
+}
+
+function updateHelpers() {
+  disposeGroup(helperGroup);
+  const box = state.bbox;
+  if (!box) return;
+  const c = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  const z0 = box.min.z - 0.05;
+  if (state.showBed && state.view !== 'assembly') {
+    const [bx, by] = state.bed;
+    const fits = bedFits(size);
+    const plate = new THREE.Mesh(new THREE.PlaneGeometry(bx, by),
+      new THREE.MeshBasicMaterial({ color: 0x262c33, transparent: true, opacity: 0.85, side: THREE.DoubleSide }));
+    plate.position.set(c.x, c.y, z0 - 0.05);
+    const grid = new THREE.GridHelper(Math.max(bx, by), Math.max(bx, by) / 16, 0x39414a, 0x2f363e);
+    grid.rotation.x = Math.PI / 2;
+    grid.position.set(c.x, c.y, z0);
+    grid.scale.set(bx / Math.max(bx, by), 1, by / Math.max(bx, by));
+    const pts = [[-bx / 2, -by / 2], [bx / 2, -by / 2], [bx / 2, by / 2], [-bx / 2, by / 2]]
+      .map(([x, y]) => new THREE.Vector3(c.x + x, c.y + y, z0 + 0.02));
+    const outline = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts),
+      new THREE.LineBasicMaterial({ color: fits ? 0x6a7a8a : 0xf06a5f }));
+    helperGroup.add(plate, grid, outline);
+  } else {
+    const span = Math.ceil(Math.max(size.x, size.y) * 1.6 / 10) * 10 || 100;
+    const grid = new THREE.GridHelper(span, span / 10, 0x343b43, 0x262c33);
+    grid.rotation.x = Math.PI / 2;
+    grid.position.set(c.x, c.y, z0);
+    helperGroup.add(grid);
+  }
+}
+
+// ---------------------------------------------------------------- camera
+function viewExtents(dir) {
+  // half-width, half-height and half-depth of the visible bounding box as seen along `dir`
+  const box = state.bbox;
+  const c = box.getCenter(new THREE.Vector3());
+  const m = new THREE.Matrix4().lookAt(dir, new THREE.Vector3(), camera.up);
+  const right = new THREE.Vector3().setFromMatrixColumn(m, 0);
+  const up = new THREE.Vector3().setFromMatrixColumn(m, 1);
+  const back = new THREE.Vector3().setFromMatrixColumn(m, 2);
+  let w = 0, h = 0, d = 0;
+  for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) {
+    const v = new THREE.Vector3(x, y, z).sub(c);
+    w = Math.max(w, Math.abs(v.dot(right)));
+    h = Math.max(h, Math.abs(v.dot(up)));
+    d = Math.max(d, Math.abs(v.dot(back)));
+  }
+  return { c, w: w || 10, h: h || 10, d };
+}
+
+function fitPose(direction) {
+  // camera distance that fits the visible model in the window when looking along `direction`
+  const dir = direction.clone().normalize();
+  const { c, w, h, d } = viewExtents(dir);
+  const v = THREE.MathUtils.degToRad(persp.fov / 2);
+  const hf = Math.atan(Math.tan(v) * persp.aspect);
+  const dist = Math.max(h / Math.tan(v), w / Math.tan(hf)) * 1.12 + d;
+  return { dir, target: c, dist, w, h, d };
+}
+
+function setView(name) {
+  if (!state.bbox) return;
+  const { dir, target: c, dist, w, h, d } = fitPose(name === 'fit'
+    ? camera.position.clone().sub(controls.target) : VIEW_DIRS[name]);
+  controls.target.copy(c);
+  persp.position.copy(c).addScaledVector(dir, dist);
+  persp.near = Math.max(dist / 1000, 0.05);
+  persp.far = dist * 100;
+  persp.updateProjectionMatrix();
+  ortho.position.copy(c).addScaledVector(dir, d * 3 + 50);
+  state.orthoHalf = Math.max(h, w / persp.aspect) * 1.12;
+  ortho.zoom = 1;
+  resizeOrtho();
+  controls.update();
+}
+
+function resizeOrtho() {
+  const w = stage.clientWidth, h = stage.clientHeight || 1;
+  const half = state.orthoHalf || 100;
+  ortho.left = -half * w / h; ortho.right = half * w / h;
+  ortho.top = half; ortho.bottom = -half;
+  ortho.updateProjectionMatrix();
+}
+
+function useOrtho(on) {
+  state.ortho = on;
+  const target = controls.target.clone();
+  if (on) {
+    const dist = persp.position.distanceTo(target);
+    state.orthoHalf = dist * Math.tan(THREE.MathUtils.degToRad(persp.fov / 2));
+    ortho.zoom = 1;
+    ortho.position.copy(target).addScaledVector(persp.position.clone().sub(target).normalize(), dist);
+    resizeOrtho();
+    camera = ortho;
+  } else {
+    const half = state.orthoHalf / ortho.zoom;
+    const dist = half / Math.tan(THREE.MathUtils.degToRad(persp.fov / 2));
+    persp.position.copy(target).addScaledVector(ortho.position.clone().sub(target).normalize(), dist);
+    persp.updateProjectionMatrix();
+    camera = persp;
+  }
+  controls.object = camera;
+  controls.update();
+  $('#t-ortho').setAttribute('aria-pressed', on);
+}
+
+// ---------------------------------------------------------------- section
+function setAxis(axis) {
+  state.section.axis = state.section.axis === axis ? null : axis;
+  $$('[data-axis]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.axis === state.section.axis));
+  $('#section-bar').hidden = !state.section.axis;
+  applyDisplay();
+}
+
+function updateSection() {
+  const { axis, t, flip } = state.section;
+  if (!axis || !state.bbox) return;
+  // span over all parts, so hiding parts doesn't move the cut
+  const full = new THREE.Box3();
+  modelGroup.children.forEach((g) => full.union(g.userData.front.geometry.boundingBox));
+  const lo = full.min[axis], hi = full.max[axis];
+  const p = lo + t * (hi - lo);
+  const n = AXES[axis].clone().multiplyScalar(flip ? 1 : -1);
+  clipPlane.set(n, flip ? -p : p);
+  $('#section-val').textContent = `${axis.toUpperCase()} = ${p.toFixed(1)} mm`;
+}
+
+// ---------------------------------------------------------------- measure
+const raycaster = new THREE.Raycaster();
+let downAt = null;
+
+function toNdc(ev) {
+  const r = canvas.getBoundingClientRect();
+  return new THREE.Vector2(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+}
+
+function toScreen(v) {
+  const p = v.clone().project(camera);
+  return new THREE.Vector2((p.x + 1) / 2 * canvas.clientWidth, (1 - p.y) / 2 * canvas.clientHeight);
+}
+
+function pick(ev) {
+  raycaster.setFromCamera(toNdc(ev), camera);
+  const fronts = visibleGroups().map((g) => g.userData.front);
+  const hits = raycaster.intersectObjects(fronts, false)
+    .filter((h) => !state.section.axis || clipPlane.distanceToPoint(h.point) >= 0);
+  if (!hits.length) return null;
+  const hit = hits[0];
+  // snap to the nearest corner of the face if it is within 12 px
+  const pos = hit.object.geometry.attributes.position;
+  const click = new THREE.Vector2(ev.offsetX, ev.offsetY);
+  let best = null, bestD = 12;
+  for (const i of [hit.face.a, hit.face.b, hit.face.c]) {
+    const v = new THREE.Vector3().fromBufferAttribute(pos, i);
+    const d = toScreen(v).distanceTo(click);
+    if (d < bestD) { bestD = d; best = v; }
+  }
+  return { point: best || hit.point.clone(), snapped: !!best };
+}
+
+function clearMeasure() {
+  state.measure.pts = [];
+  disposeGroup(measureGroup);
+  $('#readout').hidden = true;
+  $('#measure-label').hidden = true;
+}
+
+function drawMeasure() {
+  disposeGroup(measureGroup);
+  const pts = state.measure.pts;
+  const diag = state.bbox ? state.bbox.getSize(new THREE.Vector3()).length() : 100;
+  for (const p of pts) {
+    const s = new THREE.Mesh(new THREE.SphereGeometry(diag * 0.005, 16, 12),
+      new THREE.MeshBasicMaterial({ color: p.snapped ? 0xffd84a : 0xffffff, depthTest: false }));
+    s.position.copy(p.point);
+    s.renderOrder = 10;
+    measureGroup.add(s);
+  }
+  const ro = $('#readout');
+  if (pts.length === 2) {
+    const [a, b] = pts.map((p) => p.point);
+    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([a, b]),
+      new THREE.LineBasicMaterial({ color: 0xffd84a, depthTest: false }));
+    line.renderOrder = 9;
+    measureGroup.add(line);
+    const d = b.clone().sub(a);
+    ro.innerHTML = `<b>${d.length().toFixed(2)} mm</b><br>ΔX ${Math.abs(d.x).toFixed(2)} &nbsp; ΔY ${Math.abs(d.y).toFixed(2)} &nbsp; ΔZ ${Math.abs(d.z).toFixed(2)}`;
+    ro.hidden = false;
+  } else if (pts.length === 1) {
+    const a = pts[0].point;
+    ro.innerHTML = `Point ${a.x.toFixed(2)}, ${a.y.toFixed(2)}, ${a.z.toFixed(2)}<br><span style="color:var(--dim)">click a second point</span>`;
+    ro.hidden = false;
+  } else {
+    ro.hidden = true;
+  }
+}
+
+function setMeasure(on) {
+  state.measure.on = on;
+  $('#t-measure').setAttribute('aria-pressed', on);
+  stage.classList.toggle('measuring', on);
+  if (!on) clearMeasure();
+}
+
+canvas.addEventListener('pointerdown', (ev) => { downAt = [ev.clientX, ev.clientY]; });
+canvas.addEventListener('pointerup', (ev) => {
+  if (!state.measure.on || !downAt || ev.button !== 0) return;
+  if (Math.hypot(ev.clientX - downAt[0], ev.clientY - downAt[1]) > 4) return;  // it was a drag
+  const p = pick(ev);
+  if (!p) return;
+  if (state.measure.pts.length >= 2) state.measure.pts = [];
+  state.measure.pts.push(p);
+  drawMeasure();
+});
+
+// ---------------------------------------------------------------- status, messages
+function updateStatus(j) {
+  const parts = [];
+  if (state.bbox) {
+    const s = state.bbox.getSize(new THREE.Vector3());
+    parts.push(`${s.x.toFixed(1)} × ${s.y.toFixed(1)} × ${s.z.toFixed(1)} mm`);
+    if (state.view !== 'assembly') parts.push(bedFits(s) ? `<span class="good">fits the ${escHtml(state.printer)} bed</span>` : `<span class="bad">too big for the ${escHtml(state.printer)} bed</span>`);
+  }
+  const tris = state.parts.reduce((n, p) => n + p.tris, 0);
+  parts.push(`${tris.toLocaleString()} triangles`);
+  if (j) parts.push(j.cached ? 'cached' : `rendered in ${j.seconds}s`);
+  parts.push(`updated ${new Date().toLocaleTimeString()}`);
+  $('#status').innerHTML = parts.join(' · ');
+}
+
+function showMessages(msgs, ok, stale) {
+  const box = $('#messages');
+  const shown = msgs.filter((m) => !m.startsWith('TRACE') || !ok);
+  if (ok && !shown.length) { box.hidden = true; return; }
+  box.className = ok ? '' : 'error';
+  const esc = (s) => s.replace(/[&<>]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[ch]));
+  const title = ok ? 'OpenSCAD warnings' : (stale ? 'OpenSCAD error: showing the last good version' : 'OpenSCAD error');
+  box.innerHTML = `<div class="title">${title}</div>` + shown.map((m) => {
+    const cls = m.startsWith('ERROR') || m.startsWith("Can't") ? 'e' : m.startsWith('WARNING') ? 'w' : 't';
+    return `<div class="${cls}">${esc(m)}</div>`;
+  }).join('');
+  box.hidden = false;
+}
+
+function toast(text) {
+  const t = $('#toast');
+  t.textContent = text;
+  t.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { t.hidden = true; }, 3500);
+}
+
+// ---------------------------------------------------------------- controls wiring
+$$('[data-view]').forEach((b) => b.onclick = () => setView(b.dataset.view));
+$$('[data-axis]').forEach((b) => b.onclick = () => setAxis(b.dataset.axis));
+$('#section-range').oninput = (e) => { state.section.t = e.target.value / 1000; updateSection(); };
+$('#section-flip').onclick = () => { state.section.flip = !state.section.flip; updateSection(); };
+$('#section-off').onclick = () => setAxis(state.section.axis);
+const toggle = (id, key, after) => {
+  $(id).onclick = () => { state[key] = !state[key]; $(id).setAttribute('aria-pressed', state[key]); after(); };
+};
+toggle('#t-edges', 'edges', applyDisplay);
+toggle('#t-bed', 'showBed', updateHelpers);
+$('#t-ortho').onclick = () => useOrtho(!state.ortho);
+$('#t-measure').onclick = () => setMeasure(!state.measure.on);
+$('#show-all').onclick = () => { state.hidden.clear(); applyDisplay(); renderPartsList(); };
+for (const mode of ['auto', 'model', 'part']) {
+  $(`#c-${mode}`).onclick = () => {
+    state.colorMode = mode;
+    for (const m of ['auto', 'model', 'part']) $(`#c-${m}`).setAttribute('aria-pressed', m === mode);
+    if (state.entries.length) buildMeshes();
+  };
+}
+
+async function openIn(what) {
+  if (!state.file) return;
+  toast(what === 'gui' ? 'Opening in OpenSCAD…' : 'Sending to Bambu Studio…');
+  const r = await fetch(`/api/open-${what}?file=${encodeURIComponent(state.file)}`, { method: 'POST', headers: { 'X-Viewer': '1' } });
+  const j = await r.json();
+  toast(j.ok ? (what === 'gui' ? 'Opened in OpenSCAD' : 'Opened in Bambu Studio') : `Failed: ${j.output || j.error}`);
+}
+$('#open-gui').onclick = () => openIn('gui');
+$('#open-bambu').onclick = () => openIn('bambu');
+
+window.addEventListener('keydown', (ev) => {
+  if (ev.target.tagName === 'INPUT' || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+  const k = ev.key.toLowerCase();
+  if (demo.active) {
+    if (k === 'escape') stopDemo();
+    else if (k === ' ' || k === 'p') pauseDemo(!demo.paused);
+    else return;
+    ev.preventDefault();
+    return;
+  }
+  const views = { f: 'fit', 1: 'iso', 2: 'front', 3: 'top', 4: 'right' };
+  if (k === 'p') startDemo();
+  else if (views[k]) setView(views[k]);
+  else if (k === 'x' || k === 'y' || k === 'z') setAxis(k);
+  else if (k === 'm') setMeasure(!state.measure.on);
+  else if (k === 'e') $('#t-edges').click();
+  else if (k === 'o') $('#t-ortho').click();
+  else if (k === 'b') $('#t-bed').click();
+  else if (k === 'escape') { if (state.measure.pts.length) clearMeasure(); else setMeasure(false); }
+});
+
+// ---------------------------------------------------------------- demo (video mode)
+// A guided camera tour built from the current model. Each step has a duration in seconds,
+// a camera pose for u = 0..1 through the step, and optional begin / update / end hooks.
+const ease = (k) => (k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2);
+const easeSine = (k) => -(Math.cos(Math.PI * k) - 1) / 2;
+const demo = {
+  active: false, paused: false, speed: 1, loop: true, clean: true,
+  steps: [], i: 0, t: 0, loopRun: true, saved: null, blend: null, pausedAt: null, rec: null, caption: '',
+};
+
+function dirOf(az, polar) {
+  return new THREE.Vector3(Math.sin(polar) * Math.cos(az), Math.sin(polar) * Math.sin(az), Math.cos(polar));
+}
+
+function poseAlong(direction, dist) {
+  const f = fitPose(direction);
+  return { target: f.target, az: Math.atan2(f.dir.y, f.dir.x),
+    polar: Math.acos(THREE.MathUtils.clamp(f.dir.z, -1, 1)), dist: dist ?? f.dist };
+}
+
+function cameraPose() {
+  const off = persp.position.clone().sub(controls.target);
+  const dist = off.length() || 1;
+  return { target: controls.target.clone(), az: Math.atan2(off.y, off.x),
+    polar: Math.acos(THREE.MathUtils.clamp(off.z / dist, -1, 1)), dist };
+}
+
+function mixPose(a, b, k) {
+  // swing around the model (angles + distance), not through it
+  let dAz = (b.az - a.az) % (2 * Math.PI);
+  if (dAz > Math.PI) dAz -= 2 * Math.PI;
+  else if (dAz < -Math.PI) dAz += 2 * Math.PI;
+  return { target: a.target.clone().lerp(b.target, k), az: a.az + dAz * k,
+    polar: a.polar + (b.polar - a.polar) * k, dist: a.dist * Math.pow(b.dist / a.dist, k) };
+}
+
+function applyPose(p) {
+  const polar = THREE.MathUtils.clamp(p.polar, 0.002, Math.PI - 0.002);
+  controls.target.copy(p.target);
+  persp.position.copy(p.target).addScaledVector(dirOf(p.az, polar), p.dist);
+  persp.near = Math.max(p.dist / 1000, 0.05);
+  persp.far = p.dist * 100;
+  persp.updateProjectionMatrix();
+  persp.lookAt(p.target);
+}
+
+function setSpot(key) {
+  // key = the one part to show solid; null = all solid
+  for (const g of modelGroup.children) {
+    const dim = key !== null && g.userData.part.key !== key;
+    if (g.userData.dim === dim) continue;
+    g.userData.dim = dim;
+    const { front, edges } = g.userData;
+    front.material.transparent = dim;
+    front.material.opacity = dim ? 0.12 : 1;
+    front.material.depthWrite = !dim;
+    front.material.needsUpdate = true;
+    edges.material.opacity = dim ? 0.1 : 0.6;
+  }
+}
+
+function buildTour() {
+  const iso = VIEW_DIRS.iso;
+  const isoPolar = poseAlong(iso).polar;
+  let spinDist = 0;  // far enough that the model fits at every angle of the spin
+  for (let a = 0; a < 36; a++) spinDist = Math.max(spinDist, fitPose(dirOf(a / 36 * 2 * Math.PI, isoPolar)).dist);
+  const isoSpin = () => poseAlong(iso, spinDist);
+
+  const fly = (title, dest, move = 1.6, hold = 1.1) => ({
+    title, dur: move + hold,
+    begin() { this.from = cameraPose(); this.to = dest(); },
+    pose(u) { return mixPose(this.from, this.to, ease(Math.min(1, u * (move + hold) / move))); },
+  });
+  const sweep = (title, sub, axis, flip, t0, t1, dur, back) => ({
+    title, sub, dur,
+    begin() { this.base = cameraPose(); Object.assign(state.section, { axis, flip, t: t0 }); applyDisplay(); },
+    update(u) {
+      const k = back ? ease(u < 0.5 ? u / 0.5 : (1 - u) / 0.5) : ease(Math.min(1, u / 0.85));
+      state.section.t = t0 + (t1 - t0) * k;
+      updateSection();
+    },
+    pose(u) { return { ...this.base, az: this.base.az + 0.25 * easeSine(u) }; },
+    end() { state.section.axis = null; applyDisplay(); },
+  });
+
+  const steps = [
+    fly('Overview', isoSpin, 1.6, 0.6),
+    { title: 'All the way around', dur: 10,
+      begin() { this.base = isoSpin(); },
+      pose(u) { return { ...this.base, az: this.base.az + 2 * Math.PI * easeSine(u) }; } },
+    fly('Front', () => poseAlong(VIEW_DIRS.front)),
+    fly('Side', () => poseAlong(VIEW_DIRS.right)),
+    fly('Top', () => poseAlong(VIEW_DIRS.top)),
+    fly('Inside', () => poseAlong(iso), 1.4, 0.2),
+  ];
+  // cut across the longer horizontal axis from the side the camera sees, three quarters in and back
+  const size = state.bbox.getSize(new THREE.Vector3());
+  if (size.x >= size.y) steps.push(sweep('Inside', 'cut along X', 'x', false, 1.002, 0.25, 7, true));
+  else steps.push(sweep('Inside', 'cut along Y', 'y', true, -0.002, 0.75, 7, true));
+  if (state.view !== 'assembly') {
+    steps.push(sweep('Layer by layer', 'the way the printer builds it', 'z', false, 0, 1.002, 6, false));
+  }
+  const parts = visibleGroups().map((g) => g.userData.part);
+  if (parts.length > 1) {
+    const per = THREE.MathUtils.clamp(12 / parts.length, 0.9, 1.8);
+    steps.push({ title: 'Parts', sub: '', dur: per * parts.length,
+      begin() { this.base = cameraPose(); },
+      update(u) {
+        const p = parts[Math.min(parts.length - 1, Math.floor(u * parts.length))];
+        setSpot(p.key);
+        this.sub = p.label;
+      },
+      pose(u) { return { ...this.base, az: this.base.az + 0.35 * easeSine(u) }; },
+      end() { setSpot(null); } });
+  }
+  steps.push(fly('Overview', isoSpin, 1.8, 0.8));
+  return steps;
+}
+
+function stepPose() {
+  const s = demo.steps[demo.i];
+  return s.pose(Math.min(1, demo.t / s.dur));
+}
+
+function demoTick(dt) {
+  if (demo.blend) {  // gliding back to the tour after the user looked around
+    demo.blend.k = Math.min(1, demo.blend.k + dt / 0.9);
+    applyPose(mixPose(demo.blend.from, stepPose(), ease(demo.blend.k)));
+    if (demo.blend.k >= 1) demo.blend = null;
+    return;
+  }
+  demo.t += dt * demo.speed;
+  let s = demo.steps[demo.i];
+  if (demo.t >= s.dur) {
+    s.update?.(1);
+    applyPose(s.pose(1));
+    s.end?.();
+    demo.i += 1;
+    demo.t = 0;
+    if (demo.i >= demo.steps.length) {
+      if (!demo.loopRun || !state.bbox) { stopDemo(true); return; }
+      demo.steps = buildTour();  // rebuilt each loop, in case the model changed
+      demo.i = 1;
+    }
+    s = demo.steps[demo.i];
+    s.begin?.();
+  }
+  const u = demo.t / s.dur;
+  s.update?.(u);
+  applyPose(s.pose(u));
+  showCaption();
+}
+
+function showCaption() {
+  const s = demo.steps[demo.i];
+  if (!s) return;
+  demo.caption = s.sub ? `${s.title} · ${s.sub}` : s.title;
+  $('#demo-caption').textContent = demo.caption;
+  const total = demo.steps.reduce((n, x) => n + x.dur, 0);
+  const done = demo.steps.slice(0, demo.i).reduce((n, x) => n + x.dur, 0) + demo.t;
+  $('#demo-progress > div').style.width = `${Math.min(100, (done / total) * 100)}%`;
+}
+
+const nextFrames = (n) => new Promise((resolve) => {
+  const go = () => (n-- > 0 ? requestAnimationFrame(go) : resolve());
+  go();
+});
+
+async function startDemo({ record = false, download = true } = {}) {
+  if (!state.bbox) { toast('Pick a model first.'); return null; }
+  if (demo.active) stopDemo();
+  demo.saved = { section: { ...state.section }, ortho: state.ortho };
+  setMeasure(false);
+  if (state.ortho) useOrtho(false);
+  state.section.axis = null;
+  applyDisplay();
+  document.body.classList.add('demo-playing');
+  document.body.classList.toggle('demo-clean', demo.clean);
+  await nextFrames(2);  // let the panels close so each shot is framed for the new window size
+  Object.assign(demo, { active: true, paused: false, blend: null, i: 0, t: 0,
+    loopRun: demo.loop && !record, steps: buildTour() });
+  controls.enabled = false;
+  demo.steps[0].begin?.();
+  showCaption();
+  const result = record ? startRecorder(download) : null;
+  updateDemoUI();
+  wake();
+  return result;
+}
+
+function stopDemo(finished = false) {
+  if (!demo.active) return;
+  demo.steps[demo.i]?.end?.();
+  setSpot(null);
+  Object.assign(demo, { active: false, paused: false, blend: null });
+  controls.enabled = true;
+  document.body.classList.remove('demo-playing', 'demo-clean', 'demo-idle');
+  Object.assign(state.section, demo.saved.section);  // put back the user's own slice
+  $$('[data-axis]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.axis === state.section.axis));
+  $('#section-bar').hidden = !state.section.axis;
+  $('#section-range').value = Math.round(state.section.t * 1000);
+  applyDisplay();
+  if (demo.saved.ortho) useOrtho(true);
+  stopRecorder(finished);
+  updateDemoUI();
+}
+
+function pauseDemo(on) {
+  if (!demo.active || demo.paused === on) return;
+  demo.paused = on;
+  controls.enabled = on;  // orbit freely while paused
+  if (on) {
+    demo.pausedAt = [persp.position.clone(), controls.target.clone()];
+  } else {
+    const [pos, target] = demo.pausedAt;
+    const tol = cameraPose().dist * 1e-4;
+    if (pos.distanceTo(persp.position) > tol || target.distanceTo(controls.target) > tol) {
+      demo.blend = { from: cameraPose(), k: 0 };
+    }
+  }
+  if (demo.rec) on ? demo.rec.rec.pause() : demo.rec.rec.resume();
+  updateDemoUI();
+  wake();
+}
+
+function updateDemoUI() {
+  $('#demo-play').textContent = !demo.active ? '▶ Play' : demo.paused ? '▶ Resume' : '❚❚ Pause';
+  $('#demo-pause').textContent = demo.paused ? '▶ Resume' : '❚❚ Pause';
+  $('#demo-record').disabled = demo.active;
+  $('#demo-bar').hidden = !demo.active;
+  $('#demo-rec').hidden = !demo.rec;
+}
+
+function wake() {
+  // hide the demo controls and the mouse pointer after a moment without mouse movement
+  document.body.classList.remove('demo-idle');
+  clearTimeout(wake.timer);
+  if (demo.active && !demo.paused) wake.timer = setTimeout(() => document.body.classList.add('demo-idle'), 2500);
+}
+
+// ---- recording: draws each frame plus titles onto a 2D canvas and records that
+const VIDEO_TYPES = ['video/mp4;codecs=avc1.640028', 'video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'];
+
+function videoName(type) {
+  const m = state.models.find((x) => x.file === state.file);
+  const view = state.view === 'all' ? 'layout' : state.view.replace(/^part:/, '');
+  return `${m ? m.name : 'model'}-${view}-demo.${type.startsWith('video/mp4') ? 'mp4' : 'webm'}`;
+}
+
+function startRecorder(download) {
+  const type = window.MediaRecorder && VIDEO_TYPES.find((t) => MediaRecorder.isTypeSupported(t));
+  if (!type) { toast('This browser cannot record video.'); return null; }
+  const scale = Math.min(1, 1920 / canvas.width, 1080 / canvas.height);
+  const rc = document.createElement('canvas');
+  rc.width = Math.round((canvas.width * scale) / 2) * 2;
+  rc.height = Math.round((canvas.height * scale) / 2) * 2;
+  const rec = new MediaRecorder(rc.captureStream(60), { mimeType: type, videoBitsPerSecond: 8e6 });
+  const chunks = [];
+  const r = { rec, rc, ctx: rc.getContext('2d'), keep: false, started: performance.now() };
+  r.result = new Promise((resolve) => {
+    rec.onstop = () => {
+      if (!r.keep) { toast('Recording cancelled.'); resolve(null); return; }
+      const blob = new Blob(chunks, { type: type.split(';')[0] });
+      const name = videoName(type);
+      const info = { name, size: blob.size, type: blob.type, width: rc.width, height: rc.height,
+        seconds: +((performance.now() - r.started) / 1000).toFixed(1) };
+      if (download) {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+        toast(`Saved ${name} (${(blob.size / 1e6).toFixed(1)} MB) to your Downloads folder.`);
+      }
+      resolve(info);
+    };
+  });
+  rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+  rec.start(1000);
+  demo.rec = r;
+  return r.result;
+}
+
+function stopRecorder(keep) {
+  const r = demo.rec;
+  if (!r) return;
+  demo.rec = null;
+  r.keep = keep;
+  if (r.rec.state !== 'inactive') r.rec.stop();
+}
+
+function pill(ctx, text, x, y, size, center) {
+  ctx.font = `600 ${Math.round(size)}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+  const w = ctx.measureText(text).width, padX = size * 0.6, h = size * 1.6;
+  const left = center ? x - w / 2 - padX : x;
+  const top = center ? y - h : y;
+  ctx.fillStyle = 'rgba(21, 24, 28, 0.72)';
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(left, top, w + padX * 2, h, h / 2); else ctx.rect(left, top, w + padX * 2, h);
+  ctx.fill();
+  ctx.fillStyle = '#e4e7ea';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, left + padX, top + h / 2);
+}
+
+function drawRecordFrame() {
+  const { rc, ctx } = demo.rec;
+  ctx.drawImage(canvas, 0, 0, rc.width, rc.height);
+  const s = rc.height / 1080;
+  const m = state.models.find((x) => x.file === state.file);
+  const v = m?.views.find((x) => x.id === state.view);
+  if (m) pill(ctx, `${m.project} · ${v ? v.label : state.view}`, 36 * s, 36 * s, 30 * s, false);
+  if (demo.caption) pill(ctx, demo.caption, rc.width / 2, rc.height - 48 * s, 34 * s, true);
+}
+
+$('#t-demo').onclick = () => startDemo();
+$('#demo-play').onclick = () => (demo.active ? pauseDemo(!demo.paused) : startDemo());
+$('#demo-pause').onclick = () => pauseDemo(!demo.paused);
+$('#demo-stop').onclick = () => stopDemo();
+$('#demo-record').onclick = () => startDemo({ record: true });
+$$('[data-speed]').forEach((b) => b.onclick = () => {
+  demo.speed = +b.dataset.speed;
+  $$('[data-speed]').forEach((x) => x.setAttribute('aria-pressed', x === b));
+});
+$('#demo-loop').onclick = () => {
+  demo.loop = !demo.loop;
+  $('#demo-loop').setAttribute('aria-pressed', demo.loop);
+  if (demo.active && !demo.rec) demo.loopRun = demo.loop;
+};
+$('#demo-clean').onclick = () => {
+  demo.clean = !demo.clean;
+  $('#demo-clean').setAttribute('aria-pressed', demo.clean);
+  if (demo.active) document.body.classList.toggle('demo-clean', demo.clean);
+};
+// clicking or scrolling on the model pauses the tour so you can look around (not while recording)
+const grab = () => { if (demo.active && !demo.paused && !demo.rec) pauseDemo(true); };
+canvas.addEventListener('pointerdown', grab, { capture: true });
+canvas.addEventListener('wheel', grab, { capture: true, passive: true });
+window.addEventListener('pointermove', wake);
+
+// ---------------------------------------------------------------- live reload
+function connectEvents() {
+  const es = new EventSource('/api/events');
+  const conn = $('#conn');
+  es.onopen = () => { conn.className = 'live'; $('#conn-text').textContent = 'live: updates when you save'; };
+  es.onerror = () => { conn.className = 'down'; $('#conn-text').textContent = 'disconnected: is `wb view` running?'; };
+  es.onmessage = async (ev) => {
+    const { changed } = JSON.parse(ev.data);
+    if (!changed.some((f) => f.endsWith('.scad'))) return;
+    await loadModels();
+    if (state.file && !state.models.some((m) => m.file === state.file)) return;
+    loadMesh();
+  };
+}
+
+// ---------------------------------------------------------------- loop
+new ResizeObserver(() => {
+  const w = stage.clientWidth, h = stage.clientHeight;
+  renderer.setSize(w, h, false);
+  persp.aspect = w / h;
+  persp.updateProjectionMatrix();
+  resizeOrtho();
+}).observe(stage);
+
+let lastTime = performance.now();
+function frame(now = performance.now()) {
+  const dt = Math.min(0.1, Math.max(0, (now - lastTime) / 1000));  // seconds; capped so a stall doesn't jump
+  lastTime = now;
+  if (demo.active && !demo.paused) demoTick(dt);
+  else controls.update();
+  headlight.position.copy(camera.position);
+  headlight.target.position.copy(controls.target);
+  const pts = state.measure.pts;
+  const label = $('#measure-label');
+  if (pts.length === 2) {
+    const mid = pts[0].point.clone().add(pts[1].point).multiplyScalar(0.5);
+    const s = toScreen(mid);
+    label.style.left = `${s.x}px`;
+    label.style.top = `${s.y}px`;
+    label.textContent = `${pts[0].point.distanceTo(pts[1].point).toFixed(2)} mm`;
+    label.hidden = false;
+  } else {
+    label.hidden = true;
+  }
+  renderer.render(scene, camera);
+  if (demo.rec) drawRecordFrame();
+  requestAnimationFrame(frame);
+}
+
+// ---------------------------------------------------------------- start
+await loadModels();
+connectEvents();
+const hash = new URLSearchParams(location.hash.slice(1));
+const fromHash = state.models.find((m) => m.file === hash.get('file'));
+if (fromHash) {
+  select(fromHash.file, fromHash.views.some((v) => v.id === hash.get('view')) ? hash.get('view') : fromHash.views[0].id);
+} else if (state.models.length) {
+  $('#empty').textContent = 'Pick a model on the left.';
+}
+frame();
+window.viewer = { state, setView, select, camera: () => camera,
+  demo: { start: startDemo, stop: stopDemo, pause: pauseDemo, tick: demoTick, state: demo } };  // handy from the console
+</script>
+</body>
+</html>

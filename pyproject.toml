@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "openscad-workbench"
+version = "0.1.0"
+description = "Build, check and view OpenSCAD models for FDM printing: printer profiles, fit helpers, bundled BOSL2 and a live 3D viewer."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = []
+keywords = ["openscad", "3d-printing", "bambu-lab", "bosl2"]
+classifiers = [
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Topic :: Multimedia :: Graphics :: 3D Modeling",
+]
+
+[project.urls]
+Homepage = "https://github.com/ghostlyinfluence/openscad-workbench"
+
+[project.scripts]
+wb = "openscad_workbench.cli:main"
+wb-openscad = "openscad_workbench.cli:openscad_main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/openscad_workbench"]
+
+[tool.hatch.build.targets.sdist]
+exclude = ["/.github"]

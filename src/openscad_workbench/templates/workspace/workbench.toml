@@ -1,0 +1,6 @@
+# This folder is an openscad-workbench workspace: run `wb` commands anywhere inside it.
+# https://github.com/ghostlyinfluence/openscad-workbench
+name = "$name"
+
+# Folder that holds one subfolder per project.
+projects = "projects"

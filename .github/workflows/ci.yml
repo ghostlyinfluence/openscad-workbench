@@ -113,9 +113,10 @@ jobs:
           git clone -q --bare "$work/friend" "$work/friend.git"
           chmod -R a+rwX "$work"
           printf '[[workspace]]\nname = "mine"\npath = "/work/mine"\n\n[[workspace]]\nname = "friend"\ngit = "file:///work/friend.git"\n' > "$work/workspaces.toml"
-          # the mounted bare repo belongs to another user, which git refuses unless told it's safe
+          # git refuses a repo owned by another user ("dubious ownership"): give the bare
+          # repo to the container's wb user (uid 1000 inside the rootless user namespace)
+          podman unshare chown -R 1000:1000 "$work/friend.git"
           podman run -d --name wb -p 8765:8765 -v "$work":/work:ro,Z \
-            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
             -v "$work/workspaces.toml":/config/workspaces.toml:ro,Z $img
           base=http://127.0.0.1:8765
           for i in $(seq 1 60); do curl -fs $base/api/health && break; sleep 2; done

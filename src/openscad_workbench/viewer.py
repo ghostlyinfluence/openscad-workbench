@@ -16,6 +16,7 @@ import http.server
 import io
 import json
 import os
+import socket
 import socketserver
 import sys
 import threading
@@ -63,7 +64,8 @@ class Viewer:
                     self.errors.pop(s.id, None)
                 except WorkspaceError as e:
                     self.workspaces.pop(s.id, None)
-                    self.errors[s.id] = str(e)
+                    # a failed download says more than "not downloaded yet"
+                    self.errors[s.id] = s.error or str(e)
 
     def git_sources(self):
         return [s for s in self.sources if s.git]
@@ -384,6 +386,30 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     viewer: Viewer
 
 
+class DualStackServer(Server):
+    """Listens on IPv6 and IPv4 at once (for --host 0.0.0.0 or ::)."""
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        try:
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        except (OSError, AttributeError):
+            pass
+        super().server_bind()
+
+
+def open_server(host: str, port: int) -> Server:
+    """A server on host:port. "Every address" means IPv6 and IPv4 together when the
+    machine has IPv6 (otherwise a client reaching localhost as ::1 gets cut off)."""
+    if host in ("0.0.0.0", "::") and socket.has_ipv6:
+        try:
+            return DualStackServer(("::", port), Handler)
+        except OSError:
+            if host == "::":
+                raise
+    return Server((host, port), Handler)
+
+
 def serve(sources: list[Source], port=8765, host="127.0.0.1", open_browser=True, read_only=False,
           refresh_minutes=5.0, exact_port=False) -> int:
     problem = apps.openscad_problem()
@@ -397,7 +423,7 @@ def serve(sources: list[Source], port=8765, host="127.0.0.1", open_browser=True,
     server = None
     for p in ([port] if exact_port else range(port, port + 20)):
         try:
-            server = Server((host, p), Handler)
+            server = open_server(host, p)
             break
         except OSError:
             continue

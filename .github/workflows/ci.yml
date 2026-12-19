@@ -117,10 +117,15 @@ jobs:
           podman run -d --name wb -p 8765:8765 -v "$work":/work:ro,Z \
             -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
             -v "$work/workspaces.toml":/config/workspaces.toml:ro,Z $img
-          for i in $(seq 1 60); do curl -fs http://localhost:8765/api/health && break; sleep 2; done
+          base=http://127.0.0.1:8765
+          for i in $(seq 1 60); do curl -fs $base/api/health && break; sleep 2; done
           echo
           podman logs wb
-          curl -fs http://localhost:8765/api/models > "$work/models.json"
+          # diagnostics, in case anything below fails
+          podman exec wb sh -c 'id; ls -ld /data; git ls-remote file:///work/friend.git' || true
+          curl -fsS http://localhost:8765/api/health || echo "(localhost via IPv6 did not answer)"
+          echo
+          curl -fsS $base/api/models > "$work/models.json"
           python3 - "$work/models.json" <<'PY'
           import json, sys
           j = json.load(open(sys.argv[1]))
@@ -131,10 +136,10 @@ jobs:
           assert j["actions"] is False
           PY
           for ws in mine friend; do
-            curl -fs "http://localhost:8765/api/mesh?ws=$ws&file=projects/calibration-fit/calibration_fit.scad&view=all" > "$work/mesh.json"
+            curl -fsS "$base/api/mesh?ws=$ws&file=projects/calibration-fit/calibration_fit.scad&view=all" > "$work/mesh.json"
             python3 -c "import json,sys; j=json.load(open(sys.argv[1])); print(sys.argv[2], j['ok'], len(j['entries']), j['messages']); assert j['ok'] and j['entries']" "$work/mesh.json" $ws
           done
-          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Viewer: 1' 'http://localhost:8765/api/open-gui?ws=mine&file=projects/calibration-fit/calibration_fit.scad')
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Viewer: 1' "$base/api/open-gui?ws=mine&file=projects/calibration-fit/calibration_fit.scad")
           test "$code" = 403
 
       - name: Publish to ghcr.io (main only)

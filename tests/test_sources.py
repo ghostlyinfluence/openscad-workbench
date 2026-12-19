@@ -92,7 +92,12 @@ class SourcesTest(unittest.TestCase):
         self.assertEqual(len(src.workspace().model_files()), 2)
         bad = sources.Source(name="gone", git=(self.dir / "nope").as_uri())
         self.assertFalse(bad.sync())
-        self.assertTrue(bad.error)
+        self.assertTrue(bad.error.startswith("git: fatal:"), bad.error)
+        # the viewer shows that cause, not just "not downloaded yet"
+        from openscad_workbench.viewer import Viewer
+        v = Viewer([bad], actions=False)
+        v.sync()
+        self.assertIn("fatal:", v.info()["workspaces"][0]["error"])
 
     def test_view_sources(self):
         other = self.dir / "other"

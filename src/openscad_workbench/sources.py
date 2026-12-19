@@ -154,8 +154,10 @@ class Source:
             self.error = f"git: {e}"
             return False
         if proc.returncode != 0:
-            msg = (proc.stderr or proc.stdout).strip().splitlines()
-            self.error = redact(msg[-1] if msg else f"git exited with {proc.returncode}")
+            lines = [ln.strip() for ln in (proc.stderr or proc.stdout).splitlines() if ln.strip()]
+            # git ends with advice ("...and the repository exists."); the cause is the first fatal: line
+            cause = next((ln for ln in lines if ln.startswith(("fatal:", "error:"))), lines[-1] if lines else "")
+            self.error = redact(f"git: {cause}" if cause else f"git exited with {proc.returncode}")
             return False
         head = self._run("rev-parse", "--short", "HEAD", cwd=repo).stdout.strip()
         changed = head != self.head

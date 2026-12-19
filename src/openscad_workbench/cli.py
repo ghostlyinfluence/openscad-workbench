@@ -6,7 +6,10 @@
   wb views [paths]                    iso/front/right/top PNGs into .cache/views/ (for inspection)
   wb check [paths]                    strict: warnings, errors or parts too big for the bed fail
   wb watch FILE                       rebuild on every save
-  wb view                             3D viewer in the browser, live on save
+  wb view [PATH|GIT_URL ...]          3D viewer in the browser for this workspace and the linked ones
+  wb link PATH|GIT_URL                add a folder or git repo to the viewer (and to -C NAME)
+  wb unlink NAME / wb links           remove one / list them
+  wb sync [NAME]                      download the latest version of linked git workspaces
   wb gui FILE                         open in the OpenSCAD app with the libraries on its path
   wb bambu FILE                       open the print layout in Bambu Studio (one 3MF)
   wb save -m MESSAGE                  build, commit everything, push
@@ -16,7 +19,8 @@
   wb doctor                           check this computer's setup
 
 Paths can be .scad files or project folders; none means every project.
-Run inside a workspace (a folder with workbench.toml, or below it), or pass -C PATH.
+Run inside a workspace (a folder with workbench.toml, or below it), or pass -C PATH
+(or -C NAME of a linked workspace).
 """
 from __future__ import annotations
 
@@ -29,19 +33,35 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import __version__, apps, build, scaffold
+from . import __version__, apps, build, scaffold, sources
 from .build import C_DIM, C_GRN, C_OFF, C_RED, C_YEL
+from .sources import Source
 from .workspace import KIT_SCAD, WorkspaceError, find_workspace, read_deps
 
 
 def _ws(args, files=()):
-    """The workspace for this command: -C, else where we are, else where the first file is."""
+    """The workspace for this command: -C (a path or a linked workspace's name), else
+    where we are, else where the first file is."""
     try:
         return find_workspace(explicit=args.workspace)
     except WorkspaceError:
+        if args.workspace and not Path(args.workspace).expanduser().exists():
+            linked = sources.find_named(args.workspace)
+            if linked:
+                if linked.git and not (linked.clone_dir() / ".git").exists():
+                    _sync_one(linked)
+                return linked.workspace()
         if not args.workspace and files:
             return find_workspace(start=Path(files[0]).resolve())
         raise
+
+
+def _sync_one(src: Source) -> bool:
+    print(f"{C_DIM}pulling {src.name} from {src.location}{C_OFF}", flush=True)
+    changed = src.sync()
+    if src.error:
+        raise WorkspaceError(f"{src.name}: {src.error}")
+    return changed
 
 
 # ---------------------------------------------------------------- commands
@@ -120,10 +140,107 @@ def cmd_watch(args):
         time.sleep(0.5)
 
 
+def view_sources(args) -> list[Source]:
+    """What `wb view` shows: --config's list, or this workspace plus the linked ones;
+    then anything named on the command line."""
+    if args.config:
+        srcs = sources.load(Path(args.config))
+    else:
+        srcs = []
+        try:
+            cur = _ws(args)
+        except WorkspaceError:
+            cur = None
+        if cur is not None:
+            srcs.append(Source(name=cur.name, path=str(cur.root)))
+        if not args.only or cur is None:
+            for s in sources.load():
+                if s.path and cur is not None and Path(s.path).expanduser().resolve() == cur.root:
+                    continue
+                if s.git and cur is not None and s.root().resolve() == cur.root:
+                    continue
+                srcs.append(s)
+    for target in args.targets:
+        srcs.append(sources.make_source(target))
+    return sources.unique_names(srcs)
+
+
 def cmd_view(args):
     from .viewer import serve
-    return serve(_ws(args), port=args.port, host=args.host, open_browser=not args.no_open,
-                 read_only=args.read_only)
+    local = args.host in ("127.0.0.1", "localhost", "::1")
+    return serve(view_sources(args), port=args.port, host=args.host, open_browser=not args.no_open,
+                 read_only=args.read_only, refresh_minutes=args.refresh, exact_port=not local)
+
+
+def cmd_link(args):
+    linked = sources.load()
+    src = sources.make_source(args.target, name=args.name, branch=args.branch, subdir=args.subdir,
+                              token_env=args.token_env)
+    clash = next((s for s in linked if s.id == src.id), None)
+    if clash:
+        raise ValueError(f"a workspace called {clash.name!r} is already linked ({clash.location}); "
+                         "pick another with --name")
+    if src.git:
+        _sync_one(src)
+    ws = src.workspace()
+    path = sources.save(linked + [src])
+    n = len(ws.model_files())
+    print(f"{C_GRN}linked{C_OFF} {src.name}: {src.location}  ({ws.printer_name()}, {n} model file{'s' if n != 1 else ''})")
+    print(f"{C_DIM}saved in {path}{C_OFF}")
+    return 0
+
+
+def cmd_unlink(args):
+    linked = sources.load()
+    src = sources.find_named(args.name)
+    if not src:
+        raise ValueError(f"no linked workspace called {args.name!r} (see `wb links`)")
+    sources.save([s for s in linked if s.id != src.id])
+    print(f"unlinked {src.name}")
+    if src.git:
+        repo = src.clone_dir()
+        if repo.exists() and repo.resolve().is_relative_to((sources.cache_dir() / "repos").resolve()):
+            import shutil
+            shutil.rmtree(repo, ignore_errors=True)
+            print(f"{C_DIM}removed its downloaded copy{C_OFF}")
+    return 0
+
+
+def cmd_links(args):
+    linked = sources.load()
+    if not linked:
+        print("no linked workspaces yet: `wb link PATH` or `wb link GIT_URL`")
+        print(f"{C_DIM}(list lives in {sources.registry_file()}){C_OFF}")
+        return 0
+    for s in linked:
+        try:
+            ws = s.workspace()
+            n = len(ws.model_files())
+            state = f"{ws.printer_name()}, {n} model file{'s' if n != 1 else ''}"
+        except WorkspaceError as e:
+            state = f"{C_YEL}{e}{C_OFF}"
+        print(f"{s.name:<20} {s.kind:<6} {s.location}\n{'':<27} {state}")
+    print(f"{C_DIM}(list lives in {sources.registry_file()}){C_OFF}")
+    return 0
+
+
+def cmd_sync(args):
+    linked = [s for s in sources.load() if s.git]
+    if args.names:
+        wanted = {sources.slug(n) for n in args.names}
+        linked = [s for s in linked if s.id in wanted]
+    if not linked:
+        print("no linked git workspaces to pull")
+        return 0
+    failed = 0
+    for s in linked:
+        try:
+            changed = _sync_one(s)
+            print(f"{C_GRN}ok{C_OFF}   {s.name}  {s.head}" + ("  (updated)" if changed else ""))
+        except WorkspaceError as e:
+            failed += 1
+            print(f"{C_RED}FAIL{C_OFF} {e}")
+    return 1 if failed else 0
 
 
 def cmd_gui(args):
@@ -194,8 +311,12 @@ def cmd_doctor(args):
     line("Bambu Studio", " ".join(bambu) if bambu else "not found (only needed for `wb bambu`)", True if bambu else None)
     bosl = (KIT_SCAD / "BOSL2" / "COMMIT")
     line("BOSL2", f"bundled {bosl.read_text().strip()[:8] if bosl.exists() else '?'}  {KIT_SCAD / 'BOSL2'}")
+    linked = sources.load()
+    line("linked", f"{len(linked)} workspace{'s' if len(linked) != 1 else ''}  ({sources.registry_file()})", True)
+    git_ok = bool(__import__("shutil").which("git"))
+    line("git", "found" if git_ok else "not found (needed for git workspaces and `wb save`)", True if git_ok else None)
     try:
-        ws = find_workspace(explicit=args.workspace)
+        ws = _ws(args)
     except WorkspaceError as e:
         line("workspace", str(e).splitlines()[0], None)
         return 1 if bad else 0
@@ -265,6 +386,11 @@ def build_parser():
     w.add_argument("--format", default="stl", choices=["stl", "3mf"])
 
     vw = sub.add_parser("view", help="3D viewer in the browser")
+    vw.add_argument("targets", nargs="*", metavar="PATH|GIT_URL", help="extra workspaces to show this time")
+    vw.add_argument("--only", action="store_true", help="just this workspace, not the linked ones")
+    vw.add_argument("--config", metavar="FILE", help="show the workspaces listed in FILE instead (for servers)")
+    vw.add_argument("--refresh", type=float, default=5.0, metavar="MIN",
+                    help="minutes between pulls of git workspaces (default 5)")
     vw.add_argument("--port", type=int, default=8765)
     vw.add_argument("--host", default="127.0.0.1",
                     help="address to listen on; 0.0.0.0 shares it on your network (opening apps is then off)")
@@ -281,6 +407,19 @@ def build_parser():
     s.add_argument("-m", "--message", required=True)
     s.add_argument("--no-push", action="store_true")
 
+    lk = sub.add_parser("link", help="add a folder or git repo to the viewer and to -C NAME")
+    lk.add_argument("target", metavar="PATH|GIT_URL")
+    lk.add_argument("--name", help="short name (default: the folder or repo name)")
+    lk.add_argument("--branch", help="git branch (default: the repo's default branch)")
+    lk.add_argument("--subdir", help="the workspace is this folder inside the repo")
+    lk.add_argument("--token-env", metavar="VAR",
+                    help="environment variable that holds a token for a private repo (servers)")
+    ul = sub.add_parser("unlink", help="remove a linked workspace")
+    ul.add_argument("name")
+    sub.add_parser("links", help="list linked workspaces")
+    sy = sub.add_parser("sync", help="download the latest version of linked git workspaces")
+    sy.add_argument("names", nargs="*")
+
     sub.add_parser("vscode", help="point the VS Code OpenSCAD extension at the libraries")
     sub.add_parser("doctor", help="check this computer's setup")
     return ap
@@ -290,6 +429,7 @@ HANDLERS = {
     "init": cmd_init, "printers": cmd_printers, "new": cmd_new, "build": cmd_build, "views": cmd_views,
     "check": cmd_check, "index": cmd_index, "watch": cmd_watch, "view": cmd_view, "gui": cmd_gui,
     "bambu": cmd_bambu, "save": cmd_save, "vscode": cmd_vscode, "doctor": cmd_doctor,
+    "link": cmd_link, "unlink": cmd_unlink, "links": cmd_links, "sync": cmd_sync,
 }
 
 

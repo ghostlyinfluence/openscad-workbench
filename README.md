@@ -13,6 +13,9 @@ Build, check and look at OpenSCAD models for FDM printing, on macOS, Windows and
 - **BOSL2 bundled**: no submodules or separate downloads.
 - **3D viewer** in the browser: spin, slice, measure, show and hide parts, assembled views,
   a demo tour that can be recorded to video, live updates when you save.
+- **Several workspaces in one viewer**: your folders and other people's git repos side by side,
+  each rendered with its own printer settings; git repos pull themselves every few minutes.
+- **Server image** for a home server: the viewer in a container, pulling your repos.
 
 Your models live in their own folder or git repo (a *workspace*); the workbench is installed once
 per computer and works with any number of them.
@@ -46,8 +49,9 @@ then run the Windows development snapshot installer from
 curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
-then download the development snapshot AppImage from
-<https://openscad.org/downloads.html#snapshots> into `~/Applications/` and `chmod +x` it.
+then install OpenSCAD's development snapshot from <https://openscad.org/downloads.html#snapshots>:
+either the `openscad-nightly` package (Debian, Ubuntu, Fedora and others have repositories there)
+or the AppImage, saved into `~/Applications/` and made executable with `chmod +x`.
 Install git with your package manager.
 
 **Then, on every system**
@@ -98,7 +102,10 @@ folder; leaving it out means every project.
 |---|---|
 | `wb build [FILE]` | export STL + PNG of changed models into `projects/*/exports/`; `--force` rebuilds, `--format 3mf` |
 | `wb check [FILE]` | strict: warnings, errors or parts too big for the bed fail |
-| `wb view` | 3D viewer at <http://localhost:8765> |
+| `wb view` | 3D viewer at <http://localhost:8765>: this workspace plus the linked ones |
+| `wb link PATH\|GIT_URL` | add a folder or git repo to the viewer (see [Several workspaces](#several-workspaces)) |
+| `wb links` / `wb unlink NAME` | list / remove linked workspaces |
+| `wb sync [NAME]` | download the latest version of linked git workspaces now |
 | `wb new "wall hook"` | `projects/wall-hook/` from a template |
 | `wb watch FILE` | rebuild on every save |
 | `wb views FILE` | iso / front / right / top PNGs into `.cache/views/` |
@@ -109,7 +116,63 @@ folder; leaving it out means every project.
 | `wb vscode` | point the VS Code OpenSCAD extension at the libraries (per computer) |
 | `wb doctor` | check this computer's setup |
 
-## Writing models
+`-C NAME` also takes a linked workspace's name, so `wb -C friend bambu projects/stand/stand.scad`
+sends a friend's model to your Bambu Studio.
+
+## Several workspaces
+
+Link folders and git repos once per computer; `wb view` then shows them all, grouped in the
+left column, each with its own printer and bed:
+
+```bash
+wb link ~/Documents/other-models                               # a folder on this computer
+wb link https://github.com/friend/x1c-models                   # someone else's repo
+wb link git@github.com:me/private-models.git --name private    # private repos use your git login
+wb links
+```
+
+- Git workspaces are downloaded into a cache folder and pulled again every 5 minutes while the
+  viewer runs (`wb view --refresh MIN`), or right away with the **Sync** button or `wb sync`.
+  Those copies are read-only mirrors: change the models in the repo, not there.
+- Options: `--branch`, `--subdir` (the workspace is a folder inside the repo), `--name`.
+- `wb view --only` shows just the workspace you are in; `wb view PATH_OR_URL` adds one for this
+  run without linking it.
+- The list lives in `workspaces.toml` in your config folder (`~/.config/openscad-workbench/`,
+  or `%APPDATA%\openscad-workbench\` on Windows), and the downloads in `~/.cache/openscad-workbench/`
+  (`%LOCALAPPDATA%\openscad-workbench\cache\`). `WB_CONFIG_DIR` and `WB_CACHE_DIR` move them.
+
+## Server (container)
+
+`ghcr.io/ghostlyinfluence/openscad-workbench` runs the viewer on a home server: it pulls the
+git repos you list, renders with a bundled OpenSCAD development snapshot, and serves port 8765
+read-only (no buttons that open apps). There is no login: keep it on your own network or VPN.
+
+```toml
+# workspaces.toml
+[[workspace]]
+name = "my-models"
+git = "https://github.com/me/my-models.git"
+token_env = "GITHUB_TOKEN"      # private repo: read the token from this environment variable
+
+[[workspace]]
+name = "friend"
+git = "https://github.com/friend/x1c-models.git"
+```
+
+```bash
+podman run -d --name openscad-workbench -p 8765:8765 \
+  -v ./workspaces.toml:/config/workspaces.toml:ro,Z \
+  -v wb-data:/data:Z \
+  -e GITHUB_TOKEN=github_pat_... \
+  ghcr.io/ghostlyinfluence/openscad-workbench:latest
+```
+
+For a private repo, make a fine-grained GitHub token with read-only *Contents* access to just
+that repo. Folders can be mounted too (`-v /srv/models:/models:ro` and `path = "/models"`).
+`/api/health` answers 200 when OpenSCAD works. A new image is published on every push to `main`.
+
+`wb view --host 0.0.0.0` does the same without a container: the viewer is reachable from other
+devices, with the app buttons turned off.
 
 ```openscad
 include <BOSL2/std.scad>
@@ -156,6 +219,9 @@ Pick a project on the left, then a view: **Assembly** (if the model has `show_as
 - **Record video** plays the tour once and saves it with titles to your Downloads folder
   (MP4 in Safari and recent Chrome, WebM otherwise). Keep the tab in front while it records.
 
+With several workspaces, the left column groups projects by workspace (click a name to fold it)
+and shows its printer, or when a git workspace was last pulled. **Sync** pulls them now.
+
 `wb view --host 0.0.0.0` makes it reachable from other devices on your network; the buttons that
 open apps on the computer are then turned off (`--read-only` turns them off anywhere). There is no
 login, so keep it on networks you trust.
@@ -181,8 +247,9 @@ uv tool install --force --editable .                          # `wb` runs this c
 ```
 
 Bundled BOSL2 is the commit in `src/openscad_workbench/scad/BOSL2/COMMIT` (its `.scad` files and
-license only). OpenSCAD, Bambu Studio and the tests run on macOS, Windows and Linux; CI runs the tests
-on all three.
+license only). CI installs an OpenSCAD development snapshot on macOS, Windows and Linux and runs the
+tests and a real build on each, then builds the container, checks it renders a folder and a git
+workspace, and (on `main`) publishes it to ghcr.io.
 
 ## License
 

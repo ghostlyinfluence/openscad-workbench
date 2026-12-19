@@ -16,6 +16,7 @@ leaving it out means every project.
 | `wb build` | export STL + preview PNG of changed models into `projects/*/exports/` |
 | `wb build --force FILE` | rebuild even if nothing changed |
 | `wb view` | 3D viewer in the browser: spin, slice, measure, demo tour; updates when you save |
+| `wb link GIT_URL` | also show a friend's models repo (or another folder) in the viewer |
 | `wb check` | strict: warnings, errors or parts too big for the bed fail |
 | `wb new "wall hook"` | new project folder from the template |
 | `wb watch FILE` | rebuild on every save |

@@ -30,6 +30,16 @@
   .chips { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 4px 4px; }
   .chip { padding: 2px 8px; border-radius: 999px; font-size: 12px; background: transparent; }
   .chip.active { background: #2d4b6e; border-color: var(--accent); }
+  .ws + .ws { border-top: 1px solid var(--line); }
+  .ws-head { display: flex; align-items: center; gap: 6px; padding: 10px 12px 0; cursor: pointer; user-select: none; }
+  .ws-head .tw { color: var(--dim); width: 10px; font-size: 10px; }
+  .ws-head .nm { font-weight: 700; font-size: 13px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ws-meta { padding: 1px 12px 6px 28px; color: var(--dim); font-size: 11px; overflow-wrap: anywhere; }
+  .ws-meta.err { color: var(--err); }
+  .ws.collapsed .ws-body { display: none; }
+  #conn-row { margin-top: auto; border-top: 1px solid var(--line); display: flex; align-items: center; }
+  #conn-row #conn { border-top: 0; margin-top: 0; flex: 1; }
+  #sync-btn { margin-right: 10px; font-size: 12px; padding: 3px 8px; }
   #conn { margin-top: auto; padding: 10px 12px; color: var(--dim); font-size: 12px; border-top: 1px solid var(--line); }
   #conn .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--dim); margin-right: 6px; }
   #conn.live .dot { background: var(--ok); }
@@ -109,7 +119,10 @@
   <aside id="left">
     <h1 id="ws-name">3D models</h1>
     <div id="models"></div>
-    <div id="conn"><span class="dot"></span><span id="conn-text">connecting…</span></div>
+    <div id="conn-row">
+      <div id="conn"><span class="dot"></span><span id="conn-text">connecting…</span></div>
+      <button id="sync-btn" hidden title="Download the latest version of the git workspaces now">↻ Sync</button>
+    </div>
   </aside>
 
   <main id="stage">
@@ -269,7 +282,8 @@ const clipPlane = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0);
 
 const state = {
   models: [], bed: [256, 256, 250],
-  printer: 'printer', workspace: '3D models',
+  printer: 'printer', workspace: '3D models', workspaces: [], ws: null,
+  collapsed: new Set(JSON.parse(localStorage.getItem('wb-collapsed') || '[]')),
   file: null, view: null, entries: [], parts: [], bbox: null,
   hidden: new Set(), colorMode: 'auto',
   edges: true, ortho: false, showBed: true,
@@ -281,21 +295,74 @@ const state = {
 // ---------------------------------------------------------------- data
 async function loadModels() {
   const r = await fetch('/api/models');
-  const j = await r.json();
-  state.models = j.models;
-  state.bed = j.bed || state.bed;
-  state.printer = j.printer || 'printer';
-  state.workspace = j.workspace || '3D models';
-  $('#ws-name').textContent = state.workspace;
+  applyModels(await r.json());
+}
+
+function applyModels(j) {
+  state.workspaces = j.workspaces || [];
+  for (const w of state.workspaces) for (const m of w.models) m.ws = w.id;
+  if (!state.workspaces.some((w) => w.id === state.ws)) state.ws = state.workspaces.find((w) => w.models.length)?.id || null;
+  useWorkspace(state.ws);
+  $('#ws-name').textContent = state.workspaces.length === 1 ? state.workspaces[0].name : 'Workbench';
   $$('.actions').forEach((el) => { el.hidden = !j.actions; });
+  $('#sync-btn').hidden = !j.hasGit;
   renderModelList();
+}
+
+function wsById(id) {
+  return state.workspaces.find((w) => w.id === id);
+}
+
+function useWorkspace(id) {
+  // the model list, bed and printer of the workspace whose model is on screen
+  const w = wsById(id);
+  state.ws = w ? w.id : null;
+  state.models = w ? w.models : [];
+  state.bed = (w && w.bed) || [256, 256, 250];
+  state.printer = (w && w.printer) || 'printer';
+  state.workspace = w ? w.name : 'Workbench';
+}
+
+function ago(t) {
+  if (!t) return '';
+  const s = Math.max(0, Date.now() / 1000 - t);
+  return s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
 }
 
 function renderModelList() {
   const box = $('#models');
   box.innerHTML = '';
+  for (const w of state.workspaces) {
+    const sec = document.createElement('div');
+    sec.className = 'ws' + (state.collapsed.has(w.id) ? ' collapsed' : '');
+    sec.innerHTML = '<div class="ws-head"><span class="tw"></span><span class="nm"></span></div><div class="ws-meta"></div><div class="ws-body"></div>';
+    sec.querySelector('.tw').textContent = state.collapsed.has(w.id) ? '▸' : '▾';
+    sec.querySelector('.nm').textContent = w.name;
+    sec.querySelector('.ws-head').title = w.location;
+    const meta = sec.querySelector('.ws-meta');
+    if (w.error) {
+      meta.classList.add('err');
+      meta.textContent = w.error;
+    } else {
+      const bits = [w.printer || 'printer', w.kind === 'git' ? `git, synced ${ago(w.synced)}` : 'folder'];
+      meta.textContent = bits.join(' · ');
+    }
+    sec.querySelector('.ws-head').onclick = () => {
+      state.collapsed.has(w.id) ? state.collapsed.delete(w.id) : state.collapsed.add(w.id);
+      localStorage.setItem('wb-collapsed', JSON.stringify([...state.collapsed]));
+      renderModelList();
+    };
+    renderProjects(sec.querySelector('.ws-body'), w);
+    box.appendChild(sec);
+  }
+  const total = state.workspaces.reduce((n, w) => n + w.models.length, 0);
+  if (!state.workspaces.length) $('#empty').textContent = 'No workspaces yet: run `wb view` inside one, or `wb link PATH_OR_GIT_URL`.';
+  else if (!total) $('#empty').textContent = 'No models in projects/ yet.';
+}
+
+function renderProjects(box, w) {
   const byProject = new Map();
-  for (const m of state.models) {
+  for (const m of w.models) {
     if (!byProject.has(m.project)) byProject.set(m.project, []);
     byProject.get(m.project).push(m);
   }
@@ -315,25 +382,25 @@ function renderModelList() {
       chips.className = 'chips';
       for (const v of m.views) {
         const b = document.createElement('button');
-        b.className = 'chip' + (m.file === state.file && v.id === state.view ? ' active' : '');
+        b.className = 'chip' + (w.id === state.ws && m.file === state.file && v.id === state.view ? ' active' : '');
         b.textContent = v.label;
-        b.onclick = () => select(m.file, v.id);
+        b.onclick = () => select(m.file, v.id, w.id);
         chips.appendChild(b);
       }
       p.appendChild(chips);
     }
     box.appendChild(p);
   }
-  if (!state.models.length) $('#empty').textContent = 'No models in projects/ yet.';
 }
 
-function select(file, view) {
+function select(file, view, ws = state.ws) {
   if (demo.active) stopDemo();
+  useWorkspace(ws);
   state.file = file;
   state.view = view;
   state.hidden.clear();
   clearMeasure();
-  history.replaceState(null, '', `#file=${encodeURIComponent(file)}&view=${encodeURIComponent(view)}`);
+  history.replaceState(null, '', `#ws=${encodeURIComponent(state.ws)}&file=${encodeURIComponent(file)}&view=${encodeURIComponent(view)}`);
   const m = state.models.find((x) => x.file === file);
   document.title = `${m ? m.name : file} · ${view} — ${state.workspace}`;
   renderModelList();
@@ -342,14 +409,14 @@ function select(file, view) {
 
 async function loadMesh() {
   if (!state.file) return;
-  const key = `${state.file}|${state.view}`;
+  const key = `${state.ws}|${state.file}|${state.view}`;
   const refit = !state.everLoaded.has(key);
   const seq = ++state.loadSeq;
   state.abort?.abort();
   state.abort = new AbortController();
   const spin = setTimeout(() => { if (seq === state.loadSeq) $('#loading').hidden = false; }, 150);
   try {
-    const url = `/api/mesh?file=${encodeURIComponent(state.file)}&view=${encodeURIComponent(state.view)}`;
+    const url = `/api/mesh?ws=${encodeURIComponent(state.ws)}&file=${encodeURIComponent(state.file)}&view=${encodeURIComponent(state.view)}`;
     const r = await fetch(url, { signal: state.abort.signal });
     const j = await r.json();
     if (seq !== state.loadSeq) return;
@@ -763,7 +830,7 @@ for (const mode of ['auto', 'model', 'part']) {
 async function openIn(what) {
   if (!state.file) return;
   toast(what === 'gui' ? 'Opening in OpenSCAD…' : 'Sending to Bambu Studio…');
-  const r = await fetch(`/api/open-${what}?file=${encodeURIComponent(state.file)}`, { method: 'POST', headers: { 'X-Viewer': '1' } });
+  const r = await fetch(`/api/open-${what}?ws=${encodeURIComponent(state.ws)}&file=${encodeURIComponent(state.file)}`, { method: 'POST', headers: { 'X-Viewer': '1' } });
   const j = await r.json();
   toast(j.ok ? (what === 'gui' ? 'Opened in OpenSCAD' : 'Opened in Bambu Studio') : `Failed: ${j.output || j.error}`);
 }
@@ -1104,7 +1171,8 @@ function drawRecordFrame() {
   const s = rc.height / 1080;
   const m = state.models.find((x) => x.file === state.file);
   const v = m?.views.find((x) => x.id === state.view);
-  if (m) pill(ctx, `${m.project} · ${v ? v.label : state.view}`, 36 * s, 36 * s, 30 * s, false);
+  const where = state.workspaces.length > 1 ? `${state.workspace} / ${m?.project}` : m?.project;
+  if (m) pill(ctx, `${where} · ${v ? v.label : state.view}`, 36 * s, 36 * s, 30 * s, false);
   if (demo.caption) pill(ctx, demo.caption, rc.width / 2, rc.height - 48 * s, 34 * s, true);
 }
 
@@ -1141,12 +1209,32 @@ function connectEvents() {
   es.onerror = () => { conn.className = 'down'; $('#conn-text').textContent = 'disconnected: is `wb view` running?'; };
   es.onmessage = async (ev) => {
     const { changed } = JSON.parse(ev.data);
-    if (!changed.some((f) => f.endsWith('.scad'))) return;
+    if (!changed.some((f) => f.endsWith('.scad') || f.endsWith(':*'))) return;
     await loadModels();
-    if (state.file && !state.models.some((m) => m.file === state.file)) return;
+    const mine = changed.some((f) => f.startsWith(`${state.ws}:`));
+    if (!mine || !state.file || !state.models.some((m) => m.file === state.file)) return;
     loadMesh();
   };
 }
+
+$('#sync-btn').onclick = async () => {
+  const btn = $('#sync-btn');
+  btn.disabled = true;
+  btn.textContent = '↻ Syncing…';
+  try {
+    const r = await fetch('/api/sync', { method: 'POST', headers: { 'X-Viewer': '1' } });
+    const j = await r.json();
+    applyModels(j);
+    const failed = (j.workspaces || []).filter((w) => w.kind === 'git' && w.error);
+    toast(failed.length ? `Sync problem: ${failed.map((w) => w.name).join(', ')}`
+      : j.changed.length ? `Updated: ${j.changed.map((id) => wsById(id)?.name || id).join(', ')}` : 'Already up to date.');
+  } catch (e) {
+    toast(`Sync failed: ${e.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '↻ Sync';
+  }
+};
 
 // ---------------------------------------------------------------- loop
 new ResizeObserver(() => {
@@ -1186,10 +1274,11 @@ function frame(now = performance.now()) {
 await loadModels();
 connectEvents();
 const hash = new URLSearchParams(location.hash.slice(1));
-const fromHash = state.models.find((m) => m.file === hash.get('file'));
+const allModels = state.workspaces.flatMap((w) => w.models);
+const fromHash = allModels.find((m) => m.file === hash.get('file') && (!hash.get('ws') || m.ws === hash.get('ws')));
 if (fromHash) {
-  select(fromHash.file, fromHash.views.some((v) => v.id === hash.get('view')) ? hash.get('view') : fromHash.views[0].id);
-} else if (state.models.length) {
+  select(fromHash.file, fromHash.views.some((v) => v.id === hash.get('view')) ? hash.get('view') : fromHash.views[0].id, fromHash.ws);
+} else if (allModels.length) {
   $('#empty').textContent = 'Pick a model on the left.';
 }
 frame();

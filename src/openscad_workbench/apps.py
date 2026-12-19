@@ -18,7 +18,8 @@ MIN_OPENSCAD_YEAR = 2024  # Manifold, --summary and lazy-union arrived in the de
 SNAPSHOT_HINT = {
     "darwin": "brew install --cask openscad@snapshot",
     "win32": "run the Windows development snapshot installer from https://openscad.org/downloads.html#snapshots",
-    "linux": "download the development snapshot AppImage from https://openscad.org/downloads.html#snapshots into ~/Applications and chmod +x it",
+    "linux": "install the openscad-nightly package or the development snapshot AppImage (into ~/Applications, chmod +x)\n"
+             "    from https://openscad.org/downloads.html#snapshots",
 }
 
 
@@ -43,9 +44,10 @@ def _newest(pattern: str) -> list[str]:
 def _openscad_candidates():
     if os.environ.get("OPENSCAD"):
         yield os.environ["OPENSCAD"]
-    found = shutil.which("openscad")
-    if found:
-        yield found
+    for name in ("openscad", "openscad-nightly"):  # the Linux nightly packages install "openscad-nightly"
+        found = shutil.which(name)
+        if found:
+            yield found
     if IS_MAC:
         for base in ("/Applications", _home("Applications")):
             for app in ("OpenSCAD.app", "OpenSCAD-Nightly.app", "OpenSCAD (Nightly).app"):
@@ -59,7 +61,7 @@ def _openscad_candidates():
         for pattern in (_home("Applications", "OpenSCAD*.AppImage"), _home(".local", "bin", "OpenSCAD*.AppImage"),
                         _home("Downloads", "OpenSCAD*.AppImage")):
             yield from _newest(pattern)
-        yield from ("/usr/local/bin/openscad", "/usr/bin/openscad", "/snap/bin/openscad")
+        yield from ("/usr/bin/openscad-nightly", "/usr/local/bin/openscad", "/usr/bin/openscad", "/snap/bin/openscad")
 
 
 @lru_cache(maxsize=1)

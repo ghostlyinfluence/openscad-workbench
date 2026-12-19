@@ -1,8 +1,9 @@
-"""Browser 3D viewer for a workspace (`wb view`).
+"""Browser 3D viewer (`wb view`) for one or more workspaces.
 
-Serves viewer.html. Models are rendered with OpenSCAD into 3MF (cached in
-.cache/viewer/, rebuilt only when the model or anything it includes changes),
-converted to JSON meshes, and pushed to the page again whenever a .scad file is saved.
+Serves viewer.html. Models are rendered with OpenSCAD into 3MF (cached per workspace,
+rebuilt only when the model or anything it includes changes), converted to JSON meshes,
+and pushed to the page again whenever a .scad file changes: on save for folders, after
+each pull for git repos.
 
 Views per model file:
   all          the print layout (part = "all"), or the whole model if it has no parts
@@ -26,8 +27,9 @@ import zipfile
 from contextlib import redirect_stdout
 from pathlib import Path
 
-from . import apps, build
-from .workspace import KIT_SCAD, Workspace, has_assembly, parts_of, up_to_date
+from . import __version__, apps, build
+from .sources import Source
+from .workspace import Workspace, WorkspaceError, has_assembly, parts_of, up_to_date
 
 HTML = Path(__file__).resolve().parent / "viewer.html"
 # OpenSCAD's own render colours (Cornfield scheme: faces, cut faces). Geometry with
@@ -37,44 +39,100 @@ CORE = "{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}"
 
 
 class Viewer:
-    def __init__(self, ws: Workspace, actions=True):
-        self.ws = ws
+    def __init__(self, sources: list[Source], actions=True, refresh_minutes=5.0):
+        self.sources = sources
         self.actions = actions  # may this page open OpenSCAD / Bambu Studio on this computer?
-        self.cache = ws.cache / "viewer"
-        self.build_lock = threading.Lock()
+        self.refresh = max(0.5, refresh_minutes) * 60
+        self.workspaces: dict[str, Workspace] = {}
+        self.errors: dict[str, str] = {}
+        self.lock = threading.RLock()       # guards workspaces / errors
+        self.build_lock = threading.Lock()  # one OpenSCAD render at a time
+        self.sync_lock = threading.Lock()
         self.mesh_cache = {}  # 3mf path -> (mtime, parsed entries)
-        self.watcher = Watcher(ws)
+        self.watcher = Watcher(self)
+        self.load_workspaces()
+
+    # ---- workspaces
+    def load_workspaces(self, only: Source | None = None):
+        with self.lock:
+            for s in self.sources:
+                if only is not None and s is not only:
+                    continue
+                try:
+                    self.workspaces[s.id] = s.workspace()
+                    self.errors.pop(s.id, None)
+                except WorkspaceError as e:
+                    self.workspaces.pop(s.id, None)
+                    self.errors[s.id] = str(e)
+
+    def git_sources(self):
+        return [s for s in self.sources if s.git]
+
+    def sync(self, sources=None) -> list[str]:
+        """Pull git workspaces; returns the ids that changed."""
+        changed = []
+        with self.sync_lock:
+            for s in sources if sources is not None else self.git_sources():
+                if s.sync() or s.id not in self.workspaces:
+                    self.load_workspaces(only=s)
+                    changed.append(s.id)
+                elif s.error:
+                    with self.lock:
+                        self.errors[s.id] = s.error
+        if changed:
+            self.watcher.notify([f"{i}:*" for i in changed])
+        return changed
+
+    def get(self, ws_id: str) -> Workspace:
+        with self.lock:
+            if ws_id not in self.workspaces:
+                raise ValueError(f"unknown or unavailable workspace: {ws_id}")
+            return self.workspaces[ws_id]
 
     # ---- models
-    def list_models(self):
+    def list_models(self, ws: Workspace):
         models = []
-        for src in self.ws.model_files():
+        for src in ws.model_files():
             parts = parts_of(src)
             views = [{"id": "all", "label": "Print layout" if parts else "Model"}]
             views += [{"id": f"part:{p}", "label": p} for p in parts]
             if has_assembly(src):
                 views.insert(0, {"id": "assembly", "label": "Assembly"})
-            models.append({"file": self.ws.rel(src), "project": src.parent.name,
-                           "name": src.stem, "views": views})
+            models.append({"file": ws.rel(src), "project": src.parent.name, "name": src.stem, "views": views})
         return models
 
     def info(self):
-        return {"models": self.list_models(), "bed": self.ws.bed_size(),
-                "printer": self.ws.printer_name(), "workspace": self.ws.name,
-                "actions": self.actions}
+        out = []
+        for s in self.sources:
+            with self.lock:
+                ws = self.workspaces.get(s.id)
+                error = self.errors.get(s.id) or s.error
+            item = {"id": s.id, "name": s.name, "kind": s.kind, "location": s.location,
+                    "synced": s.synced_at, "head": s.head, "error": error,
+                    "printer": None, "bed": None, "models": []}
+            if ws is not None:
+                try:
+                    item.update(printer=ws.printer_name(), bed=ws.bed_size(), models=self.list_models(ws))
+                except OSError as e:
+                    item["error"] = str(e)
+            out.append(item)
+        return {"workspaces": out, "actions": self.actions, "version": __version__,
+                "refreshMinutes": self.refresh / 60, "hasGit": bool(self.git_sources())}
 
-    def resolve_model(self, rel_file: str) -> Path:
-        src = (self.ws.root / rel_file).resolve()
-        if not src.is_relative_to(self.ws.projects) or not self.ws.is_model(src) or not src.exists():
+    def resolve_model(self, ws_id: str, rel_file: str):
+        ws = self.get(ws_id)
+        src = (ws.root / rel_file).resolve()
+        if not src.is_relative_to(ws.projects) or not ws.is_model(src) or not src.exists():
             raise ValueError(f"not a model: {rel_file}")
-        return src
+        return ws, src
 
-    def build(self, src: Path, view: str):
+    def build(self, ws: Workspace, src: Path, view: str):
         """Render one view to 3MF. Returns (path or None, ok, messages, seconds, cached)."""
-        key = self.ws.rel(src).replace("/", "__") + "__" + view.replace(":", "-")
-        out = self.cache / f"{key}.3mf"
-        deps = self.cache / f"{key}.d"
-        self.cache.mkdir(parents=True, exist_ok=True)
+        cache = ws.cache / "viewer"
+        key = ws.rel(src).replace("/", "__") + "__" + view.replace(":", "-")
+        out = cache / f"{key}.3mf"
+        deps = cache / f"{key}.d"
+        cache.mkdir(parents=True, exist_ok=True)
         with self.build_lock:
             if up_to_date(src, [out], deps):
                 return out, True, [], 0.0, True
@@ -87,7 +145,7 @@ class Viewer:
                 raise ValueError(f"unknown view {view}")
             tmp = out.with_suffix(".tmp.3mf")
             t0 = time.time()
-            ok, msgs, _ = build.run_openscad(self.ws, src, tmp, extra=extra, part=part, deps=deps)
+            ok, msgs, _ = build.run_openscad(ws, src, tmp, extra=extra, part=part, deps=deps)
             dt = time.time() - t0
             msgs = [m for m in msgs if not m.startswith("ECHO")]
             if ok and tmp.exists():
@@ -137,14 +195,14 @@ class Viewer:
         return entries
 
     # ---- actions on this computer
-    def open_in(self, what: str, src: Path):
+    def open_in(self, what: str, ws: Workspace, src: Path):
         out = io.StringIO()
         try:
             with redirect_stdout(out):
                 if what == "gui":
-                    apps.open_in_openscad(src, self.ws.scad_env())
+                    apps.open_in_openscad(src, ws.scad_env())
                 else:
-                    ok, path = build.export_print_layout_3mf(self.ws, src)
+                    ok, path = build.export_print_layout_3mf(ws, src)
                     if not ok:
                         return False, out.getvalue()
                     apps.open_in_bambu(path)
@@ -154,42 +212,57 @@ class Viewer:
 
 
 class Watcher(threading.Thread):
-    """Bumps `version` whenever a .scad file in the workspace changes."""
+    """Bumps `version` whenever a .scad file in a folder workspace changes, and pulls git
+    workspaces every few minutes. `changed` holds "workspace-id:path" entries
+    ("workspace-id:*" when a whole workspace changed)."""
 
-    def __init__(self, ws: Workspace):
+    def __init__(self, viewer: Viewer):
         super().__init__(daemon=True)
-        self.ws = ws
+        self.viewer = viewer
         self.version = 0
         self.changed = []
         self.cond = threading.Condition()
 
+    def notify(self, changed):
+        with self.cond:
+            self.version += 1
+            self.changed = list(changed)
+            self.cond.notify_all()
+
     def snapshot(self):
-        files = []
-        for base in (self.ws.projects, self.ws.lib):
-            if base.is_dir():
-                files += base.rglob("*.scad")
-        files += [self.ws.printer_file]
         snap = {}
-        for p in files:
-            try:
-                snap[p] = p.stat().st_mtime
-            except OSError:
-                pass
+        with self.viewer.lock:
+            items = [(s.id, self.viewer.workspaces.get(s.id)) for s in self.viewer.sources if not s.git]
+        for ws_id, ws in items:
+            if ws is None:
+                continue
+            files = []
+            for base in (ws.projects, ws.lib):
+                if base.is_dir():
+                    files += base.rglob("*.scad")
+            files.append(ws.printer_file)
+            for p in files:
+                try:
+                    snap[(ws_id, p)] = p.stat().st_mtime
+                except OSError:
+                    pass
         return snap
 
     def run(self):
         last = self.snapshot()
+        next_sync = time.time() + self.viewer.refresh
         while True:
             time.sleep(0.5)
             snap = self.snapshot()
             if snap != last:
-                changed = sorted({self.ws.rel(p) for p in set(snap) | set(last)
-                                  if snap.get(p) != last.get(p)})
+                ws_of = {k[0]: self.viewer.workspaces.get(k[0]) for k in set(snap) | set(last)}
+                changed = sorted({f"{k[0]}:{ws_of[k[0]].rel(k[1]) if ws_of[k[0]] else k[1]}"
+                                  for k in set(snap) | set(last) if snap.get(k) != last.get(k)})
                 last = snap
-                with self.cond:
-                    self.version += 1
-                    self.changed = changed
-                    self.cond.notify_all()
+                self.notify(changed)
+            if self.viewer.git_sources() and time.time() >= next_sync:
+                next_sync = time.time() + self.viewer.refresh
+                threading.Thread(target=self.viewer.sync, daemon=True).start()
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -211,6 +284,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _ws_id(self, q):
+        if q.get("ws"):
+            return q["ws"]
+        with self.viewer.lock:
+            if not self.viewer.workspaces:
+                raise ValueError("no workspaces available")
+            return next(iter(self.viewer.workspaces))
+
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
         q = dict(urllib.parse.parse_qsl(url.query))
@@ -225,10 +306,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(body)
             elif url.path == "/api/models":
                 self.send_json(self.viewer.info())
+            elif url.path == "/api/health":
+                info = self.viewer.info()
+                ready = [w["id"] for w in info["workspaces"] if not w["error"]]
+                problem = apps.openscad_problem()
+                self.send_json({"ok": not problem, "openscad": apps.openscad_version(), "problem": problem,
+                                "workspaces": ready, "errors": {w["id"]: w["error"] for w in info["workspaces"]
+                                                                if w["error"]}},
+                               200 if not problem else 503)
             elif url.path == "/api/mesh":
-                src = self.viewer.resolve_model(q.get("file", ""))
+                ws, src = self.viewer.resolve_model(self._ws_id(q), q.get("file", ""))
                 view = q.get("view", "all")
-                path, ok, msgs, dt, cached = self.viewer.build(src, view)
+                path, ok, msgs, dt, cached = self.viewer.build(ws, src, view)
                 entries = self.viewer.parse_3mf(path) if path else []
                 self.send_json({"ok": ok, "messages": msgs, "seconds": round(dt, 2),
                                 "cached": cached, "stale": bool(path) and not ok,
@@ -245,20 +334,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
             pass
 
     def do_POST(self):
-        # Local actions. The custom header forces a CORS preflight, which this server
-        # never approves, so other websites cannot trigger these.
-        if self.headers.get("X-Viewer") != "1" or not self.viewer.actions:
+        # The custom header forces a CORS preflight, which this server never approves,
+        # so other websites cannot trigger these.
+        if self.headers.get("X-Viewer") != "1":
             return self.send_json({"error": "forbidden"}, 403)
         url = urllib.parse.urlparse(self.path)
         q = dict(urllib.parse.parse_qsl(url.query))
+        if url.path == "/api/sync":
+            changed = self.viewer.sync()
+            return self.send_json({"ok": True, "changed": changed, **self.viewer.info()})
         what = {"/api/open-gui": "gui", "/api/open-bambu": "bambu"}.get(url.path)
         if not what:
             return self.send_json({"error": "not found"}, 404)
+        if not self.viewer.actions:
+            return self.send_json({"error": "forbidden"}, 403)
         try:
-            src = self.viewer.resolve_model(q.get("file", ""))
+            ws, src = self.viewer.resolve_model(self._ws_id(q), q.get("file", ""))
         except ValueError as e:
             return self.send_json({"error": str(e)}, 400)
-        ok, output = self.viewer.open_in(what, src)
+        ok, output = self.viewer.open_in(what, ws, src)
         self.send_json({"ok": ok, "output": output})
 
     def events(self):
@@ -290,26 +384,37 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     viewer: Viewer
 
 
-def serve(ws: Workspace, port=8765, host="127.0.0.1", open_browser=True, read_only=False) -> int:
+def serve(sources: list[Source], port=8765, host="127.0.0.1", open_browser=True, read_only=False,
+          refresh_minutes=5.0, exact_port=False) -> int:
     problem = apps.openscad_problem()
     if problem:
         print(f"warning: {problem}", file=sys.stderr)
     local = host in ("127.0.0.1", "localhost", "::1")
+    viewer = Viewer(sources, actions=local and not read_only, refresh_minutes=refresh_minutes)
+    if viewer.git_sources():
+        print(f"downloading {len(viewer.git_sources())} git workspace(s)…", flush=True)
+        viewer.sync()
     server = None
-    for p in range(port, port + 20):
+    for p in ([port] if exact_port else range(port, port + 20)):
         try:
             server = Server((host, p), Handler)
             break
         except OSError:
             continue
     if server is None:
-        print(f"no free port from {port}", file=sys.stderr)
+        print(f"port {port} is busy" if exact_port else f"no free port from {port}", file=sys.stderr)
         return 1
-    server.viewer = Viewer(ws, actions=local and not read_only)
-    server.viewer.watcher.start()
-    shown = "localhost" if local else host
+    server.viewer = viewer
+    viewer.watcher.start()
+    shown = "localhost" if local or host in ("0.0.0.0", "::") else host
     url = f"http://{shown}:{server.server_port}/"
-    print(f"3D viewer for {ws.name} at {url}  (Ctrl-C to stop)", flush=True)
+    print(f"3D viewer at {url}  (Ctrl-C to stop)", flush=True)
+    for s in sources:
+        err = viewer.errors.get(s.id) or s.error
+        state = f"  !! {err}" if err else ""
+        print(f"  {s.name:<20} {s.kind:<6} {s.location}{state}", flush=True)
+    if not sources:
+        print("  no workspaces yet: run it inside one, `wb link PATH_OR_GIT_URL`, or pass --config", flush=True)
     if not local:
         print("  listening beyond this computer: opening OpenSCAD / Bambu Studio from the page is off", flush=True)
     if open_browser:
@@ -319,6 +424,3 @@ def serve(ws: Workspace, port=8765, host="127.0.0.1", open_browser=True, read_on
     except KeyboardInterrupt:
         print()
     return 0
-
-
-__all__ = ["serve", "Viewer", "KIT_SCAD"]

@@ -3,23 +3,67 @@ name: tests
 on:
   push:
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
+    name: test (${{ matrix.os }}, Python ${{ matrix.python }}${{ matrix.openscad && ', OpenSCAD' || '' }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python: ["3.11", "3.13"]
+        include:
+          - python: "3.13"
+            openscad: true
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - name: Unit tests (OpenSCAD tests skip themselves)
-        run: python -m unittest discover -s tests -v
-      - name: Install the wb command and make a workspace
+
+      # ---- a real OpenSCAD development snapshot, so the build tests run too
+      - name: Install OpenSCAD (Linux, nightly package)
+        if: matrix.openscad && runner.os == 'Linux'
+        run: |
+          repo=https://download.opensuse.org/repositories/home:/t-paul/xUbuntu_24.04
+          curl -fsSL "$repo/Release.key" | sudo gpg --dearmor -o /usr/share/keyrings/openscad-nightly.gpg
+          echo "deb [signed-by=/usr/share/keyrings/openscad-nightly.gpg] $repo/ /" | sudo tee /etc/apt/sources.list.d/openscad-nightly.list
+          sudo apt-get update -q
+          sudo apt-get install -y -q openscad-nightly xvfb
+          openscad-nightly --version
+      - name: Install OpenSCAD (Windows, snapshot zip)
+        if: matrix.openscad && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $page = (Invoke-WebRequest -UseBasicParsing https://files.openscad.org/snapshots/).Content
+          $zip = ([regex]::Matches($page, 'OpenSCAD-[0-9.]+-x86-64\.zip') | ForEach-Object Value | Sort-Object -Unique | Select-Object -Last 1)
+          Write-Host "latest snapshot: $zip"
+          Invoke-WebRequest -UseBasicParsing "https://files.openscad.org/snapshots/$zip" -OutFile "$env:RUNNER_TEMP\openscad.zip"
+          Expand-Archive "$env:RUNNER_TEMP\openscad.zip" "$env:RUNNER_TEMP\openscad"
+          $com = Get-ChildItem "$env:RUNNER_TEMP\openscad" -Recurse -Filter openscad.com | Select-Object -First 1
+          "OPENSCAD=$($com.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & $com.FullName --version
+      - name: Install OpenSCAD (macOS, Homebrew snapshot)
+        if: matrix.openscad && runner.os == 'macOS'
+        run: |
+          brew install --cask openscad@snapshot
+          openscad --version
+
+      - name: Tests
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ] && command -v xvfb-run >/dev/null; then
+            xvfb-run -a python -m unittest discover -s tests -v   # PNG previews need a display
+          else
+            python -m unittest discover -s tests -v
+          fi
+      - name: Install the wb command and use it
         shell: bash
         run: |
           python -m pip install .
@@ -27,4 +71,74 @@ jobs:
           wb printers
           wb init "$RUNNER_TEMP/demo ws" --printer bambu-x1c
           cd "$RUNNER_TEMP/demo ws"
-          wb doctor || true   # no OpenSCAD on the runner: reports it, exits non-zero
+          if [ -n "${{ matrix.openscad }}" ]; then
+            wb doctor
+            wb check
+            if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a wb build; else wb build; fi
+            ls projects/calibration-fit/exports
+          else
+            wb doctor || true   # no OpenSCAD here: reports it and exits non-zero
+          fi
+
+  container:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        id: build
+        uses: redhat-actions/buildah-build@v2
+        with:
+          image: openscad-workbench
+          tags: latest sha-${{ github.sha }}
+          containerfiles: ./Containerfile
+
+      - name: Smoke test (folder + git workspaces, real renders)
+        run: |
+          set -eux
+          img=openscad-workbench:latest
+          work=$(mktemp -d); chmod 777 "$work"
+          podman run --rm -v "$work":/work:Z $img wb init /work/mine --printer bambu-p1s
+          podman run --rm -v "$work":/work:Z $img wb init /work/friend --printer bambu-x1c
+          sudo chown -R "$(id -u):$(id -g)" "$work"
+          git -C "$work/friend" init -q -b main
+          git -C "$work/friend" add -A
+          git -C "$work/friend" -c user.name=ci -c user.email=ci@example.com commit -q -m friend
+          git clone -q --bare "$work/friend" "$work/friend.git"
+          chmod -R a+rwX "$work"
+          printf '[[workspace]]\nname = "mine"\npath = "/work/mine"\n\n[[workspace]]\nname = "friend"\ngit = "file:///work/friend.git"\n' > "$work/workspaces.toml"
+          # the mounted bare repo belongs to another user, which git refuses unless told it's safe
+          podman run -d --name wb -p 8765:8765 -v "$work":/work:ro,Z \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
+            -v "$work/workspaces.toml":/config/workspaces.toml:ro,Z $img
+          for i in $(seq 1 60); do curl -fs http://localhost:8765/api/health && break; sleep 2; done
+          echo
+          podman logs wb
+          curl -fs http://localhost:8765/api/models > "$work/models.json"
+          python3 - "$work/models.json" <<'PY'
+          import json, sys
+          j = json.load(open(sys.argv[1]))
+          ws = {w["id"]: w for w in j["workspaces"]}
+          print({k: (w["printer"], len(w["models"]), w["error"]) for k, w in ws.items()})
+          assert ws["mine"]["printer"] == "Bambu Lab P1S" and ws["mine"]["models"], ws["mine"]
+          assert ws["friend"]["printer"] == "Bambu Lab X1 Carbon" and ws["friend"]["models"], ws["friend"]
+          assert j["actions"] is False
+          PY
+          for ws in mine friend; do
+            curl -fs "http://localhost:8765/api/mesh?ws=$ws&file=projects/calibration-fit/calibration_fit.scad&view=all" > "$work/mesh.json"
+            python3 -c "import json,sys; j=json.load(open(sys.argv[1])); print(sys.argv[2], j['ok'], len(j['entries']), j['messages']); assert j['ok'] and j['entries']" "$work/mesh.json" $ws
+          done
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Viewer: 1' 'http://localhost:8765/api/open-gui?ws=mine&file=projects/calibration-fit/calibration_fit.scad')
+          test "$code" = 403
+
+      - name: Publish to ghcr.io (main only)
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        uses: redhat-actions/push-to-registry@v2
+        with:
+          image: ${{ steps.build.outputs.image }}
+          tags: ${{ steps.build.outputs.tags }}
+          registry: ghcr.io/${{ github.repository_owner }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}

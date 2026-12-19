@@ -9,7 +9,9 @@ forward-slash paths (`Workspace.rel`) in anything shown or linked. User is new t
 - `src/openscad_workbench/workspace.py`: Workspace (workbench.toml root, printer.scad, projects/, search path), deps parsing.
 - `apps.py`: finding / launching OpenSCAD and Bambu Studio per OS (env OPENSCAD, BAMBU_STUDIO override).
 - `build.py`: run OpenSCAD, exports, PNG views, strict check, README gallery.
-- `viewer.py` + `viewer.html`: `wb view` server and the three.js page.
+- `sources.py`: linked workspaces (workspaces.toml in the config dir), git mirrors in the cache dir.
+- `viewer.py` + `viewer.html`: `wb view` server (many workspaces, ws= in every API call) and the three.js page.
+- `Containerfile` + `.github/workflows/ci.yml`: server image (OpenSCAD nightly from OBS), smoke-tested in CI, published to ghcr.io from main.
 - `scaffold.py` + `templates/`: `wb init`, `wb new`, `wb vscode`. `templates/workspace/README.md`, `CLAUDE.md`
   and `workbench.toml` are string.Template files ($name, $printer).
 - `scad/print.scad` (helpers; includes the workspace's printer.scad), `scad/printers/*.scad` (profiles copied

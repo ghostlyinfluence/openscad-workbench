@@ -19,7 +19,9 @@
   button:disabled { opacity: .45; cursor: default; }
   #app { display: grid; grid-template-columns: 240px 1fr 230px; grid-template-rows: minmax(0, 1fr); height: 100vh; }
   aside { background: var(--panel); overflow: auto; display: flex; flex-direction: column; min-height: 0; }
-  #left { border-right: 1px solid var(--line); }
+  #left { border-right: 1px solid var(--line); overflow: hidden; }
+  /* only the list scrolls: "+ Add workspace" and the status line stay in view */
+  #models { flex: 1 1 auto; min-height: 0; overflow: auto; }
   #right { border-left: 1px solid var(--line); }
   aside h2 { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
     color: var(--dim); margin: 14px 12px 6px; }
@@ -40,6 +42,51 @@
   #conn-row { margin-top: auto; border-top: 1px solid var(--line); display: flex; align-items: center; }
   #conn-row #conn { border-top: 0; margin-top: 0; flex: 1; }
   #sync-btn { margin-right: 10px; font-size: 12px; padding: 3px 8px; }
+  .ws-head .rm { visibility: hidden; background: transparent; border: 0; color: var(--dim); padding: 0 3px; font-size: 13px; line-height: 1; }
+  .ws-head:hover .rm, .ws-head .rm:focus { visibility: visible; }
+  .ws-head .rm:hover { color: var(--err); }
+  .ws-confirm { padding: 4px 12px 8px 28px; font-size: 12px; }
+  .ws-confirm .why { color: var(--dim); margin: 2px 0 6px; }
+  .ws-confirm button { font-size: 12px; padding: 2px 8px; margin-right: 4px; }
+  button.danger { border-color: var(--err); color: var(--err); }
+  button.primary { background: #2d4b6e; border-color: var(--accent); }
+  #add-ws-btn { margin: 6px 12px 8px; align-self: flex-start; font-size: 12px; padding: 3px 9px; flex: none; }
+  #conn-row { flex: none; }
+  #dlg-back { position: fixed; inset: 0; z-index: 50; background: rgba(0, 0, 0, .55); display: grid; place-items: center; }
+  #dlg-back[hidden] { display: none; }
+  #dlg { width: min(580px, 94vw); max-height: 88vh; display: flex; flex-direction: column; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 14px 44px rgba(0, 0, 0, .55); }
+  #dlg header { display: flex; align-items: center; gap: 8px; padding: 12px 14px 6px; }
+  #dlg header h3 { margin: 0; font-size: 14px; flex: 1; }
+  #dlg header button { background: transparent; border: 0; color: var(--dim); font-size: 14px; }
+  #dlg .tabs { display: flex; gap: 4px; padding: 2px 14px 8px; }
+  #dlg .pane { padding: 0 14px; min-height: 0; }
+  #dlg .pane[hidden] { display: none; }
+  #dlg label { display: block; color: var(--dim); font-size: 12px; margin: 8px 0 3px; }
+  #dlg input[type=text] { width: 100%; font: inherit; color: var(--text); background: var(--bg);
+    border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+  #dlg input[type=text]:focus { outline: none; border-color: var(--accent); }
+  #dlg .hint { padding: 6px 0 0; }
+  #fb-places { display: flex; gap: 4px; flex-wrap: wrap; margin: 2px 0 6px; }
+  #fb-places button { font-size: 12px; padding: 2px 8px; }
+  #fb-bar { display: flex; gap: 6px; }
+  #fb-bar button { white-space: nowrap; }
+  #fb-list { border: 1px solid var(--line); border-radius: 6px; height: 270px; overflow: auto; background: var(--bg); margin-top: 6px; }
+  .fb-item { display: flex; gap: 8px; align-items: center; padding: 4px 9px; cursor: pointer; white-space: nowrap; }
+  .fb-item:hover { background: var(--panel2); }
+  .fb-item .ic { width: 14px; text-align: center; color: var(--dim); }
+  .fb-item .nm { overflow: hidden; text-overflow: ellipsis; }
+  .fb-item.ws .nm { color: var(--ok); font-weight: 600; }
+  .fb-item.ws .ic { color: var(--ok); }
+  .fb-item .tag { margin-left: auto; color: var(--dim); font-size: 11px; padding-left: 10px; }
+  .fb-item.sel { background: #2d4b6e; }
+  .fb-note { padding: 8px 9px; color: var(--dim); }
+  .fb-note.err { color: var(--err); }
+  #dlg details { margin-top: 8px; }
+  #dlg summary { cursor: pointer; color: var(--dim); font-size: 12px; }
+  #dlg footer { display: flex; gap: 8px; align-items: center; padding: 12px 14px; margin-top: 12px; border-top: 1px solid var(--line); }
+  #dlg footer .msg { flex: 1; font-size: 12px; color: var(--dim); overflow-wrap: anywhere; }
+  #dlg footer .msg.err { color: var(--err); }
   #conn { margin-top: auto; padding: 10px 12px; color: var(--dim); font-size: 12px; border-top: 1px solid var(--line); }
   #conn .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--dim); margin-right: 6px; }
   #conn.live .dot { background: var(--ok); }
@@ -115,10 +162,53 @@
 </script>
 </head>
 <body>
+<div id="dlg-back" hidden>
+  <div id="dlg" role="dialog" aria-modal="true" aria-labelledby="dlg-title">
+    <header><h3 id="dlg-title">Add a workspace</h3><button id="dlg-close" title="Close (Esc)">✕</button></header>
+    <div class="tabs">
+      <button id="tab-folder" aria-pressed="true">Folder on this computer</button>
+      <button id="tab-git" aria-pressed="false">Git repo</button>
+    </div>
+    <div class="pane" id="pane-folder">
+      <div id="fb-places"></div>
+      <div id="fb-bar">
+        <button id="fb-up" title="Up one folder">↑</button>
+        <input type="text" id="fb-path" spellcheck="false" autocomplete="off" title="Type or paste a folder and press Enter">
+      </div>
+      <div id="fb-list"></div>
+      <div class="hint">Workspaces (folders with a workbench.toml) are green: click one to pick it. Click any other folder to look inside.</div>
+    </div>
+    <div class="pane" id="pane-git" hidden>
+      <label for="git-url">Repository URL</label>
+      <input type="text" id="git-url" spellcheck="false" autocomplete="off" placeholder="https://github.com/friend/models.git">
+      <details>
+        <summary>More options</summary>
+        <label for="git-branch">Branch (empty: the repo's default branch)</label>
+        <input type="text" id="git-branch" spellcheck="false" autocomplete="off">
+        <label for="git-subdir">Folder inside the repo that is the workspace (empty: the whole repo)</label>
+        <input type="text" id="git-subdir" spellcheck="false" autocomplete="off">
+        <label for="git-token">Token variable, for a private repo git can't reach already</label>
+        <input type="text" id="git-token" spellcheck="false" autocomplete="off" placeholder="e.g. FRIEND_TOKEN">
+      </details>
+      <div class="hint">It's downloaded to this computer and pulled again every few minutes. Private repos work when git here can already reach them (your saved GitHub login).</div>
+    </div>
+    <div class="pane">
+      <label for="add-name">Name in the list (optional)</label>
+      <input type="text" id="add-name" spellcheck="false" autocomplete="off" placeholder="from the workspace or repo">
+    </div>
+    <footer>
+      <span class="msg" id="dlg-msg"></span>
+      <button id="dlg-cancel">Cancel</button>
+      <button id="dlg-add" class="primary" disabled>Add</button>
+    </footer>
+  </div>
+</div>
+
 <div id="app">
   <aside id="left">
     <h1 id="ws-name">3D models</h1>
     <div id="models"></div>
+    <button id="add-ws-btn" hidden title="Show another workspace: a folder on this computer or a git repo">+ Add workspace</button>
     <div id="conn-row">
       <div id="conn"><span class="dot"></span><span id="conn-text">connecting…</span></div>
       <button id="sync-btn" hidden title="Download the latest version of the git workspaces now">↻ Sync</button>
@@ -306,6 +396,9 @@ function applyModels(j) {
   $('#ws-name').textContent = state.workspaces.length === 1 ? state.workspaces[0].name : 'Workbench';
   $$('.actions').forEach((el) => { el.hidden = !j.actions; });
   $('#sync-btn').hidden = !j.hasGit;
+  state.editable = !!j.editable;
+  state.registry = j.registry || '';
+  $('#add-ws-btn').hidden = !state.editable;
   renderModelList();
 }
 
@@ -337,6 +430,14 @@ function renderModelList() {
     sec.className = 'ws' + (state.collapsed.has(w.id) ? ' collapsed' : '');
     sec.innerHTML = '<div class="ws-head"><span class="tw"></span><span class="nm"></span></div><div class="ws-meta"></div><div class="ws-body"></div>';
     sec.querySelector('.tw').textContent = state.collapsed.has(w.id) ? '▸' : '▾';
+    if (state.editable && w.removable) {
+      const rm = document.createElement('button');
+      rm.className = 'rm';
+      rm.textContent = '✕';
+      rm.title = 'Remove from this list';
+      rm.onclick = (ev) => { ev.stopPropagation(); state.confirmRemove = w.id; renderModelList(); };
+      sec.querySelector('.ws-head').appendChild(rm);
+    }
     sec.querySelector('.nm').textContent = w.name;
     sec.querySelector('.ws-head').title = w.location;
     const meta = sec.querySelector('.ws-meta');
@@ -347,6 +448,18 @@ function renderModelList() {
       const bits = [w.printer || 'printer', w.kind === 'git' ? `git, synced ${ago(w.synced)}` : 'folder'];
       meta.textContent = bits.join(' · ');
     }
+    if (state.confirmRemove === w.id) {
+      const c = document.createElement('div');
+      c.className = 'ws-confirm';
+      c.innerHTML = '<div>Remove from the list?</div><div class="why"></div><button class="danger">Remove</button><button>Cancel</button>';
+      c.querySelector('.why').textContent = w.kind === 'git'
+        ? 'Its downloaded copy on this computer is deleted. The repo itself is not touched.'
+        : 'The folder and its files stay where they are.';
+      const [yes, no] = c.querySelectorAll('button');
+      yes.onclick = () => removeWorkspace(w);
+      no.onclick = () => { state.confirmRemove = null; renderModelList(); };
+      meta.after(c);
+    }
     sec.querySelector('.ws-head').onclick = () => {
       state.collapsed.has(w.id) ? state.collapsed.delete(w.id) : state.collapsed.add(w.id);
       localStorage.setItem('wb-collapsed', JSON.stringify([...state.collapsed]));
@@ -356,7 +469,10 @@ function renderModelList() {
     box.appendChild(sec);
   }
   const total = state.workspaces.reduce((n, w) => n + w.models.length, 0);
-  if (!state.workspaces.length) $('#empty').textContent = 'No workspaces yet: run `wb view` inside one, or `wb link PATH_OR_GIT_URL`.';
+  if (!state.workspaces.length) {
+    $('#empty').textContent = state.editable ? 'No workspaces yet: click "+ Add workspace" on the left.'
+      : 'No workspaces yet: run `wb view` inside one, or `wb link PATH_OR_GIT_URL`.';
+  }
   else if (!total) $('#empty').textContent = 'No models in projects/ yet.';
 }
 
@@ -838,6 +954,10 @@ $('#open-gui').onclick = () => openIn('gui');
 $('#open-bambu').onclick = () => openIn('bambu');
 
 window.addEventListener('keydown', (ev) => {
+  if (dlg.open) {
+    if (ev.key === 'Escape') closeAddDialog();
+    return;
+  }
   if (ev.target.tagName === 'INPUT' || ev.metaKey || ev.ctrlKey || ev.altKey) return;
   const k = ev.key.toLowerCase();
   if (demo.active) {
@@ -1200,6 +1320,179 @@ const grab = () => { if (demo.active && !demo.paused && !demo.rec) pauseDemo(tru
 canvas.addEventListener('pointerdown', grab, { capture: true });
 canvas.addEventListener('wheel', grab, { capture: true, passive: true });
 window.addEventListener('pointermove', wake);
+
+// ---------------------------------------------------------------- adding / removing workspaces
+// Saved in this computer's list of workspaces (workspaces.toml in the workbench config
+// folder), the same list `wb link` edits; never in any repo.
+const dlg = { open: false, mode: 'folder', path: null, picked: null, busy: false };
+
+function savedWhere() {
+  return 'Saved on this computer only, not in any repo.';
+}
+
+function setDlgMsg(text, err = false) {
+  const m = $('#dlg-msg');
+  m.textContent = text;
+  m.classList.toggle('err', err);
+  m.title = err ? '' : state.registry;
+}
+
+function openAddDialog() {
+  dlg.open = true;
+  $('#dlg-back').hidden = false;
+  setDlgMsg(savedWhere());
+  setDlgMode(dlg.mode);
+  if (!dlg.path) browseFolder(null);
+}
+
+function closeAddDialog() {
+  if (dlg.busy) return;
+  dlg.open = false;
+  $('#dlg-back').hidden = true;
+}
+
+function setDlgMode(mode) {
+  dlg.mode = mode;
+  $('#tab-folder').setAttribute('aria-pressed', mode === 'folder');
+  $('#tab-git').setAttribute('aria-pressed', mode === 'git');
+  $('#pane-folder').hidden = mode !== 'folder';
+  $('#pane-git').hidden = mode !== 'git';
+  $('#add-name').placeholder = mode === 'git' ? 'from the repo name'
+    : (dlg.picked ? dlg.picked.split(/[\\/]/).filter(Boolean).pop() : 'from the workspace');
+  updateAddButton();
+  if (mode === 'git') $('#git-url').focus();
+}
+
+function updateAddButton() {
+  const ready = dlg.mode === 'folder' ? !!dlg.picked : !!$('#git-url').value.trim();
+  $('#dlg-add').disabled = dlg.busy || !ready;
+}
+
+async function browseFolder(path) {
+  let j;
+  try {
+    const r = await fetch('/api/browse' + (path ? `?path=${encodeURIComponent(path)}` : ''));
+    j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.statusText);
+  } catch (e) {
+    setDlgMsg(e.message, true);
+    return;
+  }
+  dlg.path = j.path;
+  dlg.picked = j.workspace ? j.path : null;
+  $('#fb-path').value = j.path;
+  $('#fb-up').disabled = !j.parent;
+  $('#fb-up').onclick = () => browseFolder(j.parent);
+  const places = $('#fb-places');
+  places.innerHTML = '';
+  for (const p of j.places) {
+    const b = document.createElement('button');
+    b.textContent = p.label;
+    b.title = p.path;
+    b.onclick = () => browseFolder(p.path);
+    places.appendChild(b);
+  }
+  const list = $('#fb-list');
+  list.innerHTML = '';
+  const note = (text, err) => {
+    const n = document.createElement('div');
+    n.className = 'fb-note' + (err ? ' err' : '');
+    n.textContent = text;
+    list.appendChild(n);
+  };
+  if (j.workspace) note(`This folder is a workspace (${j.name}): press Add to show it.`);
+  for (const d of j.dirs) {
+    const row = document.createElement('div');
+    row.className = 'fb-item' + (d.workspace ? ' ws' : '');
+    row.innerHTML = '<span class="ic"></span><span class="nm"></span><span class="tag"></span>';
+    row.querySelector('.ic').textContent = d.workspace ? '◆' : '▸';
+    row.querySelector('.nm').textContent = d.name;
+    row.querySelector('.tag').textContent = d.workspace ? (d.printer || 'workspace') : '';
+    row.title = d.path;
+    row.onclick = () => {
+      if (!d.workspace) return browseFolder(d.path);
+      $$('.fb-item.sel').forEach((x) => x.classList.remove('sel'));
+      row.classList.add('sel');
+      dlg.picked = d.path;
+      $('#add-name').placeholder = d.name;
+      setDlgMsg(savedWhere());
+      updateAddButton();
+    };
+    row.ondblclick = () => { if (d.workspace) addWorkspace(); };
+    list.appendChild(row);
+  }
+  if (j.error) note(j.error, true);
+  else if (!j.dirs.length && !j.workspace) note('No folders in here.');
+  list.scrollTop = 0;
+  setDlgMsg(savedWhere());
+  updateAddButton();
+}
+
+async function addWorkspace() {
+  if (dlg.busy || $('#dlg-add').disabled) return;
+  const body = { name: $('#add-name').value.trim() };
+  if (dlg.mode === 'folder') body.target = dlg.picked;
+  else Object.assign(body, { target: $('#git-url').value.trim(), branch: $('#git-branch').value.trim(),
+    subdir: $('#git-subdir').value.trim(), token_env: $('#git-token').value.trim() });
+  dlg.busy = true;
+  updateAddButton();
+  const btn = $('#dlg-add');
+  btn.textContent = dlg.mode === 'git' ? 'Downloading…' : 'Adding…';
+  setDlgMsg(dlg.mode === 'git' ? 'Downloading the repo (a big one can take a minute)…' : '');
+  try {
+    const r = await fetch('/api/workspaces/add', { method: 'POST', body: JSON.stringify(body),
+      headers: { 'X-Viewer': '1', 'Content-Type': 'application/json' } });
+    const j = await r.json();
+    if (!r.ok || !j.ok) throw new Error(j.error || r.statusText);
+    dlg.busy = false;
+    closeAddDialog();
+    for (const id of ['add-name', 'git-url', 'git-branch', 'git-subdir', 'git-token']) $('#' + id).value = '';
+    state.collapsed.delete(j.id);
+    applyModels(j);
+    toast(`Added ${j.name}`);
+    const w = wsById(j.id);
+    if (w && w.models.length && !state.file) select(w.models[0].file, w.models[0].views[0].id, w.id);
+  } catch (e) {
+    setDlgMsg(e.message, true);
+  } finally {
+    dlg.busy = false;
+    btn.textContent = 'Add';
+    updateAddButton();
+  }
+}
+
+async function removeWorkspace(w) {
+  state.confirmRemove = null;
+  try {
+    const r = await fetch(`/api/workspaces/remove?ws=${encodeURIComponent(w.id)}`, { method: 'POST', headers: { 'X-Viewer': '1' } });
+    const j = await r.json();
+    if (!r.ok || !j.ok) throw new Error(j.error || r.statusText);
+    if (state.ws === w.id && state.file) {
+      // its model was on screen: start the page over without it
+      history.replaceState(null, '', location.pathname);
+      location.reload();
+      return;
+    }
+    applyModels(j);
+    toast(`Removed ${w.name}`);
+  } catch (e) {
+    renderModelList();
+    toast(`Couldn't remove ${w.name}: ${e.message}`);
+  }
+}
+
+$('#add-ws-btn').onclick = openAddDialog;
+$('#dlg-close').onclick = closeAddDialog;
+$('#dlg-cancel').onclick = closeAddDialog;
+$('#dlg-back').onclick = (ev) => { if (ev.target === $('#dlg-back')) closeAddDialog(); };
+$('#tab-folder').onclick = () => setDlgMode('folder');
+$('#tab-git').onclick = () => setDlgMode('git');
+$('#dlg-add').onclick = addWorkspace;
+$('#git-url').oninput = updateAddButton;
+$('#fb-path').onkeydown = (ev) => { if (ev.key === 'Enter') browseFolder($('#fb-path').value.trim()); };
+for (const id of ['git-url', 'git-branch', 'git-subdir', 'git-token', 'add-name']) {
+  $('#' + id).addEventListener('keydown', (ev) => { if (ev.key === 'Enter') addWorkspace(); });
+}
 
 // ---------------------------------------------------------------- live reload
 function connectEvents() {

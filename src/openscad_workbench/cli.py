@@ -168,8 +168,11 @@ def view_sources(args) -> list[Source]:
 def cmd_view(args):
     from .viewer import serve
     local = args.host in ("127.0.0.1", "localhost", "::1")
+    # "+ Add workspace" on the page saves to the list this viewer reads
+    registry = Path(args.config) if args.config else sources.registry_file()
     return serve(view_sources(args), port=args.port, host=args.host, open_browser=not args.no_open,
-                 read_only=args.read_only, refresh_minutes=args.refresh, exact_port=not local)
+                 read_only=args.read_only, refresh_minutes=args.refresh, exact_port=not local,
+                 registry=registry)
 
 
 def cmd_link(args):
@@ -197,12 +200,8 @@ def cmd_unlink(args):
         raise ValueError(f"no linked workspace called {args.name!r} (see `wb links`)")
     sources.save([s for s in linked if s.id != src.id])
     print(f"unlinked {src.name}")
-    if src.git:
-        repo = src.clone_dir()
-        if repo.exists() and repo.resolve().is_relative_to((sources.cache_dir() / "repos").resolve()):
-            import shutil
-            shutil.rmtree(repo, ignore_errors=True)
-            print(f"{C_DIM}removed its downloaded copy{C_OFF}")
+    if src.git and sources.remove_clone(src):
+        print(f"{C_DIM}removed its downloaded copy{C_OFF}")
     return 0
 
 

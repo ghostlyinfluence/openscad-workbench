@@ -234,6 +234,43 @@ def unique_names(sources: list[Source]) -> list[Source]:
     return sources
 
 
+def _norm_git(url: str) -> str:
+    return re.sub(r"(\.git)?/*$", "", redact(url.strip()))
+
+
+def same_place(a: Source, b: Source) -> bool:
+    """Do two sources show the same workspace (whatever they are called)?"""
+    if a.git and b.git:
+        return (_norm_git(a.git) == _norm_git(b.git) and (a.branch or "") == (b.branch or "")
+                and (a.subdir or "").strip("/\\") == (b.subdir or "").strip("/\\"))
+    if a.path and b.path:
+        try:
+            return Path(a.path).expanduser().resolve() == Path(b.path).expanduser().resolve()
+        except OSError:
+            return False
+    return False
+
+
+def remove_clone(src: Source) -> bool:
+    """Delete a git workspace's downloaded copy (only ever inside the cache's repos folder)."""
+    import shutil
+    import stat
+    repo = src.clone_dir()
+    base = (cache_dir() / "repos").resolve()
+    if not src.git or not repo.exists() or not repo.resolve().is_relative_to(base) or repo.resolve() == base:
+        return False
+
+    def writable_retry(func, path, *_):  # git's object files are read-only on Windows
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(repo, onexc=writable_retry)
+    else:
+        shutil.rmtree(repo, onerror=writable_retry)
+    return True
+
+
 def find_named(name: str, path: Path | None = None) -> Source | None:
     for s in load(path):
         if s.id == slug(name) or s.name == name:

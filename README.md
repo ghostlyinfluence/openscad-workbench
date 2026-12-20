@@ -122,7 +122,12 @@ sends a friend's model to your Bambu Studio.
 ## Several workspaces
 
 Link folders and git repos once per computer; `wb view` then shows them all, grouped in the
-left column, each with its own printer and bed:
+left column, each with its own printer and bed.
+
+The easy way is in the viewer: **+ Add workspace** (bottom left) picks a folder on this
+computer (workspaces show in green) or takes a git URL, and the **✕** on a workspace's name
+takes it off the list. A removed folder stays where it is; a removed repo only loses its
+downloaded copy. Or from the command line:
 
 ```bash
 wb link ~/Documents/other-models                               # a folder on this computer
@@ -137,8 +142,8 @@ wb links
 - Options: `--branch`, `--subdir` (the workspace is a folder inside the repo), `--name`.
 - `wb view --only` shows just the workspace you are in; `wb view PATH_OR_URL` adds one for this
   run without linking it.
-- The list lives in `workspaces.toml` in your config folder (`~/.config/openscad-workbench/`,
-  or `%APPDATA%\openscad-workbench\` on Windows), and the downloads in `~/.cache/openscad-workbench/`
+- Either way the list is saved on this computer only, never in a repo: it lives in
+  `workspaces.toml` in your config folder (`~/.config/openscad-workbench/`, or `%APPDATA%\openscad-workbench\` on Windows), and the downloads in `~/.cache/openscad-workbench/`
   (`%LOCALAPPDATA%\openscad-workbench\cache\`). `WB_CONFIG_DIR` and `WB_CACHE_DIR` move them.
 
 ## Server (container)

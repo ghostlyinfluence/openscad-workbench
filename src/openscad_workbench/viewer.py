@@ -28,9 +28,10 @@ import zipfile
 from contextlib import redirect_stdout
 from pathlib import Path
 
-from . import __version__, apps, build
+from . import __version__, apps, build, sources
+from .sources import load as sources_load
 from .sources import Source
-from .workspace import Workspace, WorkspaceError, has_assembly, parts_of, up_to_date
+from .workspace import CONFIG, Workspace, WorkspaceError, has_assembly, parts_of, up_to_date
 
 HTML = Path(__file__).resolve().parent / "viewer.html"
 # OpenSCAD's own render colours (Cornfield scheme: faces, cut faces). Geometry with
@@ -39,10 +40,25 @@ RENDER_COLORS = {"#F9D72C", "#9DCB51"}
 CORE = "{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}"
 
 
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
 class Viewer:
-    def __init__(self, sources: list[Source], actions=True, refresh_minutes=5.0):
-        self.sources = sources
+    def __init__(self, sources: list[Source], actions=True, refresh_minutes=5.0, registry: Path | None = None):
+        # self.sources is only ever replaced, never changed in place, so other threads can
+        # keep iterating the list they have
+        self.sources = list(sources)
         self.actions = actions  # may this page open OpenSCAD / Bambu Studio on this computer?
+        # where "+ Add workspace" saves (this computer's list); None: the page can't edit it
+        self.registry = Path(registry) if registry and actions else None
+        self.registry_error = None
+        self.saved: list[Source] = []
+        if self.registry:
+            try:
+                self.saved = sources_load(self.registry)
+            except WorkspaceError as e:
+                self.registry_error, self.registry = str(e), None
+        self.edit_lock = threading.Lock()
         self.refresh = max(0.5, refresh_minutes) * 60
         self.workspaces: dict[str, Workspace] = {}
         self.errors: dict[str, str] = {}
@@ -85,6 +101,150 @@ class Viewer:
             self.watcher.notify([f"{i}:*" for i in changed])
         return changed
 
+    # ---- editing the list (the local viewer only; saved in this computer's workspaces.toml)
+    @property
+    def editable(self) -> bool:
+        return self.registry is not None
+
+    def removable(self, s: Source) -> bool:
+        return self.editable and any(sources.same_place(s, r) for r in self.saved)
+
+    def _need_editable(self):
+        if not self.editable:
+            raise PermissionError(self.registry_error or "this viewer can't change its list of workspaces")
+
+    def add_source(self, target: str, name=None, branch=None, subdir=None, token_env=None) -> Source:
+        """Add a folder or git repo to the page and to this computer's saved list. A git repo
+        is downloaded first; nothing is saved unless it turns out to be a workspace."""
+        self._need_editable()
+        target = (target or "").strip()
+        if not target:
+            raise ValueError("give a folder or a git URL")
+        clean = lambda v: (v or "").strip() or None  # noqa: E731
+        src = sources.make_source(target, name=clean(name), branch=clean(branch), subdir=clean(subdir),
+                                  token_env=clean(token_env))
+        with self.edit_lock:
+            for s in self.sources:
+                if sources.same_place(s, src):
+                    raise ValueError(f"already in the list as {s.name!r}")
+                if s.id == src.id:
+                    raise ValueError(f"there is already a workspace called {s.name!r}: give this one another name")
+            saved = sources_load(self.registry)
+            clash = next((s for s in saved if s.id == src.id or sources.same_place(s, src)), None)
+            if clash:
+                raise ValueError(f"{clash.name!r} in {self.registry} already has that name or place")
+            if src.git:
+                sources.remove_clone(src)  # a leftover copy under the same name
+                if not src.sync():
+                    sources.remove_clone(src)
+                    raise ValueError(src.error or "the download failed")
+            try:
+                ws = src.workspace()
+            except WorkspaceError as e:
+                sources.remove_clone(src)
+                hint = " (is the workspace in a folder inside the repo? say which under More options)" if src.git else ""
+                raise ValueError(f"{e}{hint}") from None
+            sources.save(saved + [src], self.registry)
+            with self.lock:
+                self.saved = saved + [src]
+                self.sources = self.sources + [src]
+                self.workspaces[src.id] = ws
+                self.errors.pop(src.id, None)
+        self.watcher.notify([f"{src.id}:*"])
+        return src
+
+    def remove_source(self, ws_id: str) -> Source:
+        """Take a workspace off the page and out of the saved list. Folders are left alone;
+        a git workspace's downloaded copy is deleted."""
+        self._need_editable()
+        with self.edit_lock:
+            src = next((s for s in self.sources if s.id == ws_id), None)
+            if src is None:
+                raise ValueError(f"unknown workspace: {ws_id}")
+            if not self.removable(src):
+                raise ValueError(f"{src.name} isn't in the saved list (it's the folder `wb view` runs in, "
+                                 "or named on its command line)")
+            saved = [s for s in sources_load(self.registry) if not sources.same_place(s, src)]
+            sources.save(saved, self.registry)
+            with self.lock:
+                self.saved = saved
+                self.sources = [s for s in self.sources if s is not src]
+                self.workspaces.pop(src.id, None)
+                self.errors.pop(src.id, None)
+            if src.git:
+                sources.remove_clone(src)
+        self.watcher.notify([f"{src.id}:*"])
+        return src
+
+    def browse(self, path: str | None) -> dict:
+        """The folders inside one folder of this computer, marking workspaces, for the
+        folder picker of "+ Add workspace"."""
+        self._need_editable()
+        here = Path(path).expanduser() if path else self._start_folder()
+        try:
+            here = here.resolve()
+        except OSError:
+            pass
+        if not here.is_dir():
+            raise ValueError(f"not a folder: {here}")
+        dirs, error = [], None
+        try:
+            with os.scandir(here) as it:
+                for e in it:
+                    if e.name.startswith((".", "$")) or e.name == "__pycache__":
+                        continue
+                    try:
+                        if e.is_dir():
+                            dirs.append(e)
+                    except OSError:
+                        continue
+        except OSError as e:
+            error = f"can't look inside this folder ({e.strerror or e})"
+        dirs.sort(key=lambda e: e.name.lower())
+        items = []
+        for e in dirs[:2000]:
+            item = {"name": e.name, "path": e.path, "workspace": False}
+            try:
+                if os.path.exists(os.path.join(e.path, CONFIG)):
+                    item.update(workspace=True, printer=Workspace(Path(e.path)).printer_name())
+            except (OSError, WorkspaceError, ValueError):
+                pass
+            items.append(item)
+        parent = here.parent if here.parent != here else None
+        is_ws = (here / CONFIG).exists()
+        return {"path": str(here), "parent": str(parent) if parent else None, "workspace": is_ws,
+                "name": here.name or str(here), "dirs": items, "error": error, "places": self._places()}
+
+    def _start_folder(self) -> Path:
+        # next to the first folder workspace on the page (likely where the others are), else home
+        for s in self.sources:
+            if s.path:
+                parent = Path(s.path).expanduser().parent
+                if parent.is_dir():
+                    return parent
+        return Path.home()
+
+    def _places(self) -> list[dict]:
+        out, seen = [], set()
+
+        def add(label, p):
+            p = Path(p)
+            if str(p) not in seen and p.is_dir():
+                seen.add(str(p))
+                out.append({"label": label, "path": str(p)})
+
+        add("Home", Path.home())
+        for s in self.sources:
+            if s.path:
+                parent = Path(s.path).expanduser().parent
+                add(parent.name or str(parent), parent)
+        if sys.platform == "win32":
+            for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+                add(f"{letter}:", f"{letter}:\\")
+        else:
+            add("/", "/")
+        return out
+
     def get(self, ws_id: str) -> Workspace:
         with self.lock:
             if ws_id not in self.workspaces:
@@ -117,9 +277,11 @@ class Viewer:
                     item.update(printer=ws.printer_name(), bed=ws.bed_size(), models=self.list_models(ws))
                 except OSError as e:
                     item["error"] = str(e)
+            item["removable"] = self.removable(s)
             out.append(item)
         return {"workspaces": out, "actions": self.actions, "version": __version__,
-                "refreshMinutes": self.refresh / 60, "hasGit": bool(self.git_sources())}
+                "refreshMinutes": self.refresh / 60, "hasGit": bool(self.git_sources()),
+                "editable": self.editable, "registry": str(self.registry) if self.registry else None}
 
     def resolve_model(self, ws_id: str, rel_file: str):
         ws = self.get(ws_id)
@@ -286,6 +448,31 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _host_ok(self) -> bool:
+        """The local viewer only answers requests addressed to this computer, so a website
+        that points its own name at 127.0.0.1 (DNS rebinding) can't use it."""
+        if not self.viewer.actions:
+            return True
+        host = self.headers.get("Host")
+        if not host:
+            return True
+        try:
+            return (urllib.parse.urlsplit("//" + host).hostname or "") in LOCAL_HOSTS
+        except ValueError:
+            return False
+
+    def _json_body(self) -> dict:
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 64_000:
+            raise ValueError("request too large")
+        try:
+            data = json.loads(self.rfile.read(n) or b"{}")
+        except ValueError:
+            raise ValueError("bad request") from None
+        if not isinstance(data, dict):
+            raise ValueError("bad request")
+        return data
+
     def _ws_id(self, q):
         if q.get("ws"):
             return q["ws"]
@@ -297,6 +484,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
         q = dict(urllib.parse.parse_qsl(url.query))
+        if not self._host_ok():
+            return self.send_json({"error": "forbidden"}, 403)
         try:
             if url.path in ("/", "/index.html"):
                 body = HTML.read_bytes()
@@ -326,8 +515,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                 "entries": entries})
             elif url.path == "/api/events":
                 self.events()
+            elif url.path == "/api/browse":
+                self.send_json(self.viewer.browse(q.get("path")))
             else:
                 self.send_json({"error": "not found"}, 404)
+        except PermissionError as e:
+            self.send_json({"error": str(e)}, 403)
         except build.OpenSCADMissing as e:
             self.send_json({"error": str(e)}, 500)
         except ValueError as e:
@@ -338,10 +531,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         # The custom header forces a CORS preflight, which this server never approves,
         # so other websites cannot trigger these.
-        if self.headers.get("X-Viewer") != "1":
+        if self.headers.get("X-Viewer") != "1" or not self._host_ok():
             return self.send_json({"error": "forbidden"}, 403)
         url = urllib.parse.urlparse(self.path)
         q = dict(urllib.parse.parse_qsl(url.query))
+        if url.path in ("/api/workspaces/add", "/api/workspaces/remove"):
+            try:
+                if url.path.endswith("/add"):
+                    b = self._json_body()
+                    src = self.viewer.add_source(b.get("target"), name=b.get("name"), branch=b.get("branch"),
+                                                 subdir=b.get("subdir"), token_env=b.get("token_env"))
+                else:
+                    src = self.viewer.remove_source(q.get("ws", ""))
+            except PermissionError as e:
+                return self.send_json({"error": str(e)}, 403)
+            except (ValueError, WorkspaceError, OSError) as e:
+                return self.send_json({"error": str(e)}, 400)
+            return self.send_json({"ok": True, "id": src.id, "name": src.name, **self.viewer.info()})
         if url.path == "/api/sync":
             changed = self.viewer.sync()
             return self.send_json({"ok": True, "changed": changed, **self.viewer.info()})
@@ -411,12 +617,12 @@ def open_server(host: str, port: int) -> Server:
 
 
 def serve(sources: list[Source], port=8765, host="127.0.0.1", open_browser=True, read_only=False,
-          refresh_minutes=5.0, exact_port=False) -> int:
+          refresh_minutes=5.0, exact_port=False, registry: Path | None = None) -> int:
     problem = apps.openscad_problem()
     if problem:
         print(f"warning: {problem}", file=sys.stderr)
     local = host in ("127.0.0.1", "localhost", "::1")
-    viewer = Viewer(sources, actions=local and not read_only, refresh_minutes=refresh_minutes)
+    viewer = Viewer(sources, actions=local and not read_only, refresh_minutes=refresh_minutes, registry=registry)
     if viewer.git_sources():
         print(f"downloading {len(viewer.git_sources())} git workspace(s)…", flush=True)
         viewer.sync()
@@ -443,6 +649,10 @@ def serve(sources: list[Source], port=8765, host="127.0.0.1", open_browser=True,
         print("  no workspaces yet: run it inside one, `wb link PATH_OR_GIT_URL`, or pass --config", flush=True)
     if not local:
         print("  listening beyond this computer: opening OpenSCAD / Bambu Studio from the page is off", flush=True)
+    if viewer.editable:
+        print(f"  \"+ Add workspace\" on the page saves to {viewer.registry}", flush=True)
+    elif viewer.registry_error:
+        print(f"  can't add workspaces from the page: {viewer.registry_error}", flush=True)
     if open_browser:
         webbrowser.open(url)
     try:

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "openscad-workbench"
-version = "0.2.0"
+version = "0.3.0"
 description = "Build, check and view OpenSCAD models for FDM printing: printer profiles, fit helpers, bundled BOSL2 and a live 3D viewer."
 readme = "README.md"
 license = "MIT"

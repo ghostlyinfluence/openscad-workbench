@@ -11,6 +11,9 @@ forward-slash paths (`Workspace.rel`) in anything shown or linked. User is new t
 - `build.py`: run OpenSCAD, exports, PNG views, strict check, README gallery.
 - `sources.py`: linked workspaces (workspaces.toml in the config dir), git mirrors in the cache dir.
 - `viewer.py` + `viewer.html`: `wb view` server (many workspaces, ws= in every API call) and the three.js page.
+  The local viewer (127.0.0.1, not --read-only) can edit this computer's workspaces.toml from the page
+  (`/api/browse`, POST `/api/workspaces/add|remove`); it refuses requests whose Host isn't localhost
+  (DNS rebinding). Servers (--host 0.0.0.0, --read-only) only view.
 - `Containerfile` + `.github/workflows/ci.yml`: server image (OpenSCAD nightly from OBS), smoke-tested in CI, published to ghcr.io from main.
 - `scaffold.py` + `templates/`: `wb init`, `wb new`, `wb vscode`. `templates/workspace/README.md`, `CLAUDE.md`
   and `workbench.toml` are string.Template files ($name, $printer).

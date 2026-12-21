@@ -13,7 +13,9 @@ forward-slash paths (`Workspace.rel`) in anything shown or linked. User is new t
 - `viewer.py` + `viewer.html`: `wb view` server (many workspaces, ws= in every API call) and the three.js page.
   The local viewer (127.0.0.1, not --read-only) can edit this computer's workspaces.toml from the page
   (`/api/browse`, POST `/api/workspaces/add|remove`); it refuses requests whose Host isn't localhost
-  (DNS rebinding). Servers (--host 0.0.0.0, --read-only) only view.
+  (DNS rebinding). Servers (--host 0.0.0.0, --read-only) only view, unless WB_EDIT_PASSWORD is set:
+  then POST `/api/login` trades it for a key (X-Viewer-Key) and the page can add https git repos only, kept in
+  `sources.added_file()`. A server's tokens may only go to the host its own config pairs them with.
 - `Containerfile` + `.github/workflows/ci.yml`: server image (OpenSCAD nightly from OBS), smoke-tested in CI, published to ghcr.io from main.
 - `scaffold.py` + `templates/`: `wb init`, `wb new`, `wb vscode`. `templates/workspace/README.md`, `CLAUDE.md`
   and `workbench.toml` are string.Template files ($name, $printer).

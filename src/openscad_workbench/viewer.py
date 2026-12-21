@@ -12,6 +12,8 @@ Views per model file:
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import http.server
 import io
 import json
@@ -30,7 +32,7 @@ from pathlib import Path
 
 from . import __version__, apps, build, sources
 from .sources import load as sources_load
-from .sources import Source
+from .sources import Source, same_place
 from .workspace import CONFIG, Workspace, WorkspaceError, has_assembly, parts_of, up_to_date
 
 HTML = Path(__file__).resolve().parent / "viewer.html"
@@ -41,16 +43,40 @@ CORE = "{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}"
 
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+MIN_PASSWORD = 8
+
+
+class PasswordNeeded(Exception):
+    pass
+
+
+def edit_key(password: str) -> str:
+    """What a browser keeps instead of the password itself. It stays valid across restarts
+    and stops working when the password changes."""
+    return hashlib.pbkdf2_hmac("sha256", password.encode(), b"openscad-workbench edit key", 200_000).hex()
+
+
+def url_host(url: str | None) -> str | None:
+    """The host of an https:// URL, else None."""
+    try:
+        u = urllib.parse.urlsplit(url or "")
+        return u.netloc.rpartition("@")[2].lower() if u.scheme.lower() == "https" else None
+    except ValueError:
+        return None
 
 
 class Viewer:
-    def __init__(self, sources: list[Source], actions=True, refresh_minutes=5.0, registry: Path | None = None):
+    def __init__(self, sources: list[Source], actions=True, refresh_minutes=5.0, registry: Path | None = None,
+                 password: str | None = None):
         # self.sources is only ever replaced, never changed in place, so other threads can
         # keep iterating the list they have
         self.sources = list(sources)
         self.actions = actions  # may this page open OpenSCAD / Bambu Studio on this computer?
-        # where "+ Add workspace" saves (this computer's list); None: the page can't edit it
-        self.registry = Path(registry) if registry and actions else None
+        # Where "+ Add workspace" saves; None: the page can't edit the list. The local viewer
+        # edits freely; a server only with a password, and then only git repos.
+        self.key = edit_key(password) if password and not actions else None
+        self.registry = Path(registry) if registry and (actions or self.key) else None
+        self.login_lock = threading.Lock()
         self.registry_error = None
         self.saved: list[Source] = []
         if self.registry:
@@ -58,6 +84,11 @@ class Viewer:
                 self.saved = sources_load(self.registry)
             except WorkspaceError as e:
                 self.registry_error, self.registry = str(e), None
+        # Tokens a repo added from a server's page may use, each only for the host the
+        # server's own config uses it with (so the page can't send one anywhere else).
+        self.tokens = sorted({(s.token_env, url_host(s.git)) for s in self.sources
+                              if s.token_env and url_host(s.git)
+                              and not any(same_place(s, r) for r in self.saved)})
         self.edit_lock = threading.Lock()
         self.refresh = max(0.5, refresh_minutes) * 60
         self.workspaces: dict[str, Workspace] = {}
@@ -101,10 +132,38 @@ class Viewer:
             self.watcher.notify([f"{i}:*" for i in changed])
         return changed
 
-    # ---- editing the list (the local viewer only; saved in this computer's workspaces.toml)
+    # ---- editing the list (freely in the local viewer, with a password on a server)
     @property
     def editable(self) -> bool:
         return self.registry is not None
+
+    def may_edit(self, key: str | None) -> bool:
+        if not self.editable:
+            return False
+        return self.key is None or hmac.compare_digest((key or "").encode(), self.key.encode())
+
+    def login(self, password: str) -> str | None:
+        """The key for a correct password. One try at a time, and a wrong one costs a second."""
+        if not self.editable or self.key is None:
+            raise PermissionError("this viewer has no password")
+        with self.login_lock:
+            if self.may_edit(edit_key(password)):
+                return self.key
+            time.sleep(1)
+        return None
+
+    def _check_server_repo(self, target: str, token_env: str | None):
+        """What may be added from a server's page: git repos over http(s), and the server's
+        tokens only for the host they belong to."""
+        if any(c.isspace() or ord(c) < 32 or c == "\\" for c in target):
+            raise ValueError("that isn't a web address")
+        u = urllib.parse.urlsplit(target)
+        if u.scheme.lower() not in ("https", "http") or not u.hostname:
+            raise ValueError("give the repo's https:// address")
+        if "@" in u.netloc:
+            raise ValueError("leave the login out of the address (a private repo can use the server's token)")
+        if token_env and (token_env, url_host(target)) not in self.tokens:
+            raise ValueError(f"the server has no token called {token_env} for {u.hostname}")
 
     def removable(self, s: Source) -> bool:
         return self.editable and any(sources.same_place(s, r) for r in self.saved)
@@ -121,6 +180,8 @@ class Viewer:
         if not target:
             raise ValueError("give a folder or a git URL")
         clean = lambda v: (v or "").strip() or None  # noqa: E731
+        if not self.actions:
+            self._check_server_repo(target, clean(token_env))
         src = sources.make_source(target, name=clean(name), branch=clean(branch), subdir=clean(subdir),
                                   token_env=clean(token_env))
         with self.edit_lock:
@@ -137,6 +198,9 @@ class Viewer:
                 sources.remove_clone(src)  # a leftover copy under the same name
                 if not src.sync():
                     sources.remove_clone(src)
+                    if "could not read Username" in (src.error or ""):
+                        raise ValueError("that repo is private or doesn't exist (check the address; "
+                                         "a private one needs a token)")
                     raise ValueError(src.error or "the download failed")
             try:
                 ws = src.workspace()
@@ -144,7 +208,11 @@ class Viewer:
                 sources.remove_clone(src)
                 hint = " (is the workspace in a folder inside the repo? say which under More options)" if src.git else ""
                 raise ValueError(f"{e}{hint}") from None
-            sources.save(saved + [src], self.registry)
+            try:
+                sources.save(saved + [src], self.registry)
+            except OSError as e:
+                sources.remove_clone(src)
+                raise ValueError(f"can't save the list in {self.registry} ({e.strerror or e})") from None
             with self.lock:
                 self.saved = saved + [src]
                 self.sources = self.sources + [src]
@@ -162,8 +230,9 @@ class Viewer:
             if src is None:
                 raise ValueError(f"unknown workspace: {ws_id}")
             if not self.removable(src):
-                raise ValueError(f"{src.name} isn't in the saved list (it's the folder `wb view` runs in, "
-                                 "or named on its command line)")
+                raise ValueError(f"{src.name} isn't in the saved list (it's " +
+                                 ("the folder `wb view` runs in, or named on its command line)" if self.actions
+                                  else "in the server's own config file)"))
             saved = [s for s in sources_load(self.registry) if not sources.same_place(s, src)]
             sources.save(saved, self.registry)
             with self.lock:
@@ -180,6 +249,8 @@ class Viewer:
         """The folders inside one folder of this computer, marking workspaces, for the
         folder picker of "+ Add workspace"."""
         self._need_editable()
+        if not self.actions:
+            raise PermissionError("a server's folders can't be browsed")
         here = Path(path).expanduser() if path else self._start_folder()
         try:
             here = here.resolve()
@@ -263,7 +334,9 @@ class Viewer:
             models.append({"file": ws.rel(src), "project": src.parent.name, "name": src.stem, "views": views})
         return models
 
-    def info(self):
+    def info(self, key: str | None = None):
+        """Everything the page shows. `key`: the browser's edit key, if it has one."""
+        may_edit = self.may_edit(key)
         out = []
         for s in self.sources:
             with self.lock:
@@ -277,11 +350,14 @@ class Viewer:
                     item.update(printer=ws.printer_name(), bed=ws.bed_size(), models=self.list_models(ws))
                 except OSError as e:
                     item["error"] = str(e)
-            item["removable"] = self.removable(s)
+            item["removable"] = may_edit and self.removable(s)
             out.append(item)
         return {"workspaces": out, "actions": self.actions, "version": __version__,
                 "refreshMinutes": self.refresh / 60, "hasGit": bool(self.git_sources()),
-                "editable": self.editable, "registry": str(self.registry) if self.registry else None}
+                "editable": may_edit, "registry": str(self.registry) if may_edit else None,
+                "locked": self.editable and not may_edit,  # the password unlocks editing
+                "folders": may_edit and self.actions,      # folders can be added, not just repos
+                "tokens": [{"env": e, "host": h} for e, h in self.tokens] if may_edit and not self.actions else []}
 
     def resolve_model(self, ws_id: str, rel_file: str):
         ws = self.get(ws_id)
@@ -461,6 +537,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except ValueError:
             return False
 
+    @property
+    def _key(self) -> str | None:
+        return self.headers.get("X-Viewer-Key")
+
     def _json_body(self) -> dict:
         n = int(self.headers.get("Content-Length") or 0)
         if n > 64_000:
@@ -496,7 +576,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body)
             elif url.path == "/api/models":
-                self.send_json(self.viewer.info())
+                self.send_json(self.viewer.info(self._key))
             elif url.path == "/api/health":
                 info = self.viewer.info()
                 ready = [w["id"] for w in info["workspaces"] if not w["error"]]
@@ -535,22 +615,36 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_json({"error": "forbidden"}, 403)
         url = urllib.parse.urlparse(self.path)
         q = dict(urllib.parse.parse_qsl(url.query))
+        if url.path == "/api/login":
+            try:
+                key = self.viewer.login(str(self._json_body().get("password") or ""))
+            except PermissionError as e:
+                return self.send_json({"error": str(e)}, 403)
+            except ValueError as e:
+                return self.send_json({"error": str(e)}, 400)
+            if not key:
+                return self.send_json({"error": "wrong password"}, 401)
+            return self.send_json({"ok": True, "key": key})
         if url.path in ("/api/workspaces/add", "/api/workspaces/remove"):
             try:
+                if self.viewer.editable and not self.viewer.may_edit(self._key):
+                    raise PasswordNeeded("this needs the server's password")
                 if url.path.endswith("/add"):
                     b = self._json_body()
                     src = self.viewer.add_source(b.get("target"), name=b.get("name"), branch=b.get("branch"),
                                                  subdir=b.get("subdir"), token_env=b.get("token_env"))
                 else:
                     src = self.viewer.remove_source(q.get("ws", ""))
+            except PasswordNeeded as e:
+                return self.send_json({"error": str(e)}, 401)
             except PermissionError as e:
                 return self.send_json({"error": str(e)}, 403)
             except (ValueError, WorkspaceError, OSError) as e:
                 return self.send_json({"error": str(e)}, 400)
-            return self.send_json({"ok": True, "id": src.id, "name": src.name, **self.viewer.info()})
+            return self.send_json({"ok": True, "id": src.id, "name": src.name, **self.viewer.info(self._key)})
         if url.path == "/api/sync":
             changed = self.viewer.sync()
-            return self.send_json({"ok": True, "changed": changed, **self.viewer.info()})
+            return self.send_json({"ok": True, "changed": changed, **self.viewer.info(self._key)})
         what = {"/api/open-gui": "gui", "/api/open-bambu": "bambu"}.get(url.path)
         if not what:
             return self.send_json({"error": "not found"}, 404)
@@ -617,12 +711,14 @@ def open_server(host: str, port: int) -> Server:
 
 
 def serve(sources: list[Source], port=8765, host="127.0.0.1", open_browser=True, read_only=False,
-          refresh_minutes=5.0, exact_port=False, registry: Path | None = None) -> int:
+          refresh_minutes=5.0, exact_port=False, registry: Path | None = None,
+          password: str | None = None) -> int:
     problem = apps.openscad_problem()
     if problem:
         print(f"warning: {problem}", file=sys.stderr)
     local = host in ("127.0.0.1", "localhost", "::1")
-    viewer = Viewer(sources, actions=local and not read_only, refresh_minutes=refresh_minutes, registry=registry)
+    viewer = Viewer(sources, actions=local and not read_only, refresh_minutes=refresh_minutes, registry=registry,
+                    password=password)
     if viewer.git_sources():
         print(f"downloading {len(viewer.git_sources())} git workspace(s)…", flush=True)
         viewer.sync()
@@ -650,7 +746,8 @@ def serve(sources: list[Source], port=8765, host="127.0.0.1", open_browser=True,
     if not local:
         print("  listening beyond this computer: opening OpenSCAD / Bambu Studio from the page is off", flush=True)
     if viewer.editable:
-        print(f"  \"+ Add workspace\" on the page saves to {viewer.registry}", flush=True)
+        how = "asks for the password and" if viewer.key else "on the page"
+        print(f"  \"+ Add workspace\" {how} saves to {viewer.registry}", flush=True)
     elif viewer.registry_error:
         print(f"  can't add workspaces from the page: {viewer.registry_error}", flush=True)
     if open_browser:

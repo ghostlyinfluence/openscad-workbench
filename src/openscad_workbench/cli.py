@@ -166,13 +166,36 @@ def view_sources(args) -> list[Source]:
 
 
 def cmd_view(args):
-    from .viewer import serve
+    from .viewer import MIN_PASSWORD, serve
     local = args.host in ("127.0.0.1", "localhost", "::1")
-    # "+ Add workspace" on the page saves to the list this viewer reads
-    registry = Path(args.config) if args.config else sources.registry_file()
-    return serve(view_sources(args), port=args.port, host=args.host, open_browser=not args.no_open,
+    server = not local or args.read_only
+    # taken out of the environment, so git and OpenSCAD never see it
+    password = os.environ.pop("WB_EDIT_PASSWORD", "").strip()
+    srcs = view_sources(args)
+    # "+ Add workspace" on the page saves to the list this viewer reads; a server's --config
+    # file is left alone and the repos added from its page are kept next to it
+    if server and args.config:
+        registry = sources.added_file()
+        srcs = _with_added(srcs, registry)
+    else:
+        registry = Path(args.config) if args.config else sources.registry_file()
+    if server and password and len(password) < MIN_PASSWORD:
+        print(f"warning: WB_EDIT_PASSWORD needs at least {MIN_PASSWORD} characters: adding workspaces from "
+              "the page stays off", file=sys.stderr)
+        password = ""
+    return serve(srcs, port=args.port, host=args.host, open_browser=not args.no_open,
                  read_only=args.read_only, refresh_minutes=args.refresh, exact_port=not local,
-                 registry=registry)
+                 registry=registry, password=password if server else None)
+
+
+def _with_added(srcs: list[Source], registry: Path) -> list[Source]:
+    """A server's config list plus the repos added from its page."""
+    try:
+        added = sources.load(registry)
+    except (WorkspaceError, OSError) as e:
+        print(f"warning: skipping the repos added from the page: {e}", file=sys.stderr)
+        return srcs
+    return sources.unique_names(srcs + [a for a in added if not any(sources.same_place(a, s) for s in srcs)])
 
 
 def cmd_link(args):
@@ -394,7 +417,8 @@ def build_parser():
     vw.add_argument("--host", default="127.0.0.1",
                     help="address to listen on; 0.0.0.0 shares it on your network (opening apps is then off)")
     vw.add_argument("--no-open", action="store_true", help="don't open a browser tab")
-    vw.add_argument("--read-only", action="store_true", help="no buttons that open OpenSCAD or Bambu Studio")
+    vw.add_argument("--read-only", action="store_true", help="no buttons that open OpenSCAD or Bambu Studio, and no adding workspaces "
+                         "from the page without WB_EDIT_PASSWORD")
 
     g = sub.add_parser("gui", help="open in OpenSCAD with the libraries on its path")
     g.add_argument("file")

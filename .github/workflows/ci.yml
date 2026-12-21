@@ -117,6 +117,7 @@ jobs:
           # repo to the container's wb user (uid 1000 inside the rootless user namespace)
           podman unshare chown -R 1000:1000 "$work/friend.git"
           podman run -d --name wb -p 8765:8765 -v "$work":/work:ro,Z \
+            -v wb-data:/data -e WB_EDIT_PASSWORD="ci only password" \
             -v "$work/workspaces.toml":/config/workspaces.toml:ro,Z $img
           base=http://127.0.0.1:8765
           for i in $(seq 1 60); do curl -fs $base/api/health && break; sleep 2; done
@@ -142,6 +143,23 @@ jobs:
           done
           code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Viewer: 1' "$base/api/open-gui?ws=mine&file=projects/calibration-fit/calibration_fit.scad")
           test "$code" = 403
+
+          # adding a repo from the page: locked without the password, kept across a restart
+          post() { curl -s -o "$work/out.json" -w '%{http_code}' -X POST -H 'X-Viewer: 1' "$@"; }
+          # (the workspace template inside this repo stands in for someone's models)
+          repo='{"target":"https://github.com/ghostlyinfluence/openscad-workbench","name":"added","subdir":"src/openscad_workbench/templates/workspace"}'
+          test "$(post -d "$repo" $base/api/workspaces/add)" = 401
+          test "$(post -d '{"password":"wrong password"}' $base/api/login)" = 401
+          test "$(post -d '{"password":"ci only password"}' $base/api/login)" = 200
+          key=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['key'])" "$work/out.json")
+          code=$(post -H "X-Viewer-Key: $key" -d "$repo" $base/api/workspaces/add)
+          head -c 600 "$work/out.json"; echo
+          test "$code" = 200
+          podman restart wb
+          for i in $(seq 1 60); do curl -fs $base/api/health && break; sleep 2; done
+          curl -fsS -H "X-Viewer-Key: $key" $base/api/models > "$work/models.json"
+          python3 -c "import json,sys; j=json.load(open(sys.argv[1])); w={x['id']: x for x in j['workspaces']}; print(j['editable'], list(w)); assert j['editable'] and w['added']['removable'] and not w['mine']['removable'] and not w['added']['error'], w['added']" "$work/models.json"
+          test "$(post -H "X-Viewer-Key: $key" "$base/api/workspaces/remove?ws=added")" = 200
 
       - name: Publish to ghcr.io (main only)
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'

@@ -56,6 +56,14 @@ def registry_file() -> Path:
     return config_dir() / "workspaces.toml"
 
 
+def added_file() -> Path:
+    """Where a server started with --config keeps the repos added from its page (the
+    --config file itself is written by hand, and often mounted read-only)."""
+    if os.environ.get("WB_ADDED_FILE"):
+        return Path(os.environ["WB_ADDED_FILE"]).expanduser()
+    return config_dir() / "added-workspaces.toml"
+
+
 def slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "workspace"
 
@@ -144,10 +152,10 @@ class Source:
                 args = ["clone", "--depth", "1", "--no-tags"]
                 if self.branch:
                     args += ["--branch", self.branch]
-                proc = self._run(*args, self.git, str(repo))
+                proc = self._run(*args, "--", self.git, str(repo))
             else:
                 ref = self.branch or "HEAD"
-                proc = self._run("fetch", "--depth", "1", "--no-tags", "origin", ref, cwd=repo)
+                proc = self._run("fetch", "--depth", "1", "--no-tags", "--", "origin", ref, cwd=repo)
                 if proc.returncode == 0:
                     proc = self._run("reset", "--hard", "--quiet", "FETCH_HEAD", cwd=repo)
         except (OSError, subprocess.TimeoutExpired) as e:
@@ -200,7 +208,13 @@ def save(sources: list[Source], path: Path | None = None) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     head = ("# Workspaces the openscad-workbench viewer shows (and `wb -C NAME` finds).\n"
             "# Edit with `wb link`, `wb unlink`, or by hand.\n\n")
-    path.write_text(head + "\n".join(s.to_toml() for s in sources), encoding="utf-8", newline="\n")
+    if path == added_file():
+        head = "# Repos added from the viewer's page (+ Add workspace); the page rewrites this file.\n\n"
+    # write a new file, then swap it in: a crash halfway can't lose the list
+    target = path.resolve()
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(head + "\n".join(s.to_toml() for s in sources), encoding="utf-8", newline="\n")
+    os.replace(tmp, target)
     return path
 
 
@@ -214,6 +228,12 @@ def _default_name(location: str, subdir: str | None = None) -> str:
 def make_source(target: str, name=None, branch=None, subdir=None, token_env=None) -> Source:
     """A Source for a folder path or a git URL typed by the user."""
     if is_git_url(target):
+        # git would read these as options
+        if target.startswith("-") or (branch or "").startswith("-"):
+            raise ValueError("a git URL or branch can't start with '-'")
+        parts = re.split(r"[/\\]", subdir or "")
+        if ".." in parts or (subdir and (parts[0] == "" or ":" in parts[0])):
+            raise ValueError("the folder inside the repo has to be a path inside it, like models/x1c")
         return Source(name=name or _default_name(target, subdir), git=target, branch=branch,
                       subdir=subdir, token_env=token_env)
     root = Path(target).expanduser().resolve()

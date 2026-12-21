@@ -61,11 +61,11 @@
   #dlg header button { background: transparent; border: 0; color: var(--dim); font-size: 14px; }
   #dlg .tabs { display: flex; gap: 4px; padding: 2px 14px 8px; }
   #dlg .pane { padding: 0 14px; min-height: 0; }
-  #dlg .pane[hidden] { display: none; }
+  #dlg .pane[hidden], #dlg .tabs[hidden] { display: none; }
   #dlg label { display: block; color: var(--dim); font-size: 12px; margin: 8px 0 3px; }
-  #dlg input[type=text] { width: 100%; font: inherit; color: var(--text); background: var(--bg);
+  #dlg input[type=text], #dlg input[type=password], #dlg select { width: 100%; font: inherit; color: var(--text); background: var(--bg);
     border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
-  #dlg input[type=text]:focus { outline: none; border-color: var(--accent); }
+  #dlg input:focus, #dlg select:focus { outline: none; border-color: var(--accent); }
   #dlg .hint { padding: 6px 0 0; }
   #fb-places { display: flex; gap: 4px; flex-wrap: wrap; margin: 2px 0 6px; }
   #fb-places button { font-size: 12px; padding: 2px 8px; }
@@ -165,10 +165,15 @@
 <div id="dlg-back" hidden>
   <div id="dlg" role="dialog" aria-modal="true" aria-labelledby="dlg-title">
     <header><h3 id="dlg-title">Add a workspace</h3><button id="dlg-close" title="Close (Esc)">✕</button></header>
-    <div class="tabs">
+    <div class="tabs" id="dlg-tabs">
       <button id="tab-folder" aria-pressed="true">Folder on this computer</button>
       <button id="tab-git" aria-pressed="false">Git repo</button>
     </div>
+    <form class="pane" id="pane-login" hidden>
+      <label for="login-pw">This server's password for changing the list</label>
+      <input type="password" id="login-pw" autocomplete="current-password">
+      <div class="hint">It's set on the server as WB_EDIT_PASSWORD. This browser stays unlocked until it changes.</div>
+    </form>
     <div class="pane" id="pane-folder">
       <div id="fb-places"></div>
       <div id="fb-bar">
@@ -180,24 +185,31 @@
     </div>
     <div class="pane" id="pane-git" hidden>
       <label for="git-url">Repository URL</label>
-      <input type="text" id="git-url" spellcheck="false" autocomplete="off" placeholder="https://github.com/friend/models.git">
+      <input type="text" id="git-url" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="https://github.com/friend/models.git">
+      <div id="git-server-token" hidden>
+        <label for="git-token-sel">Private repo?</label>
+        <select id="git-token-sel"></select>
+      </div>
       <details>
         <summary>More options</summary>
         <label for="git-branch">Branch (empty: the repo's default branch)</label>
         <input type="text" id="git-branch" spellcheck="false" autocomplete="off">
         <label for="git-subdir">Folder inside the repo that is the workspace (empty: the whole repo)</label>
         <input type="text" id="git-subdir" spellcheck="false" autocomplete="off">
-        <label for="git-token">Token variable, for a private repo git can't reach already</label>
-        <input type="text" id="git-token" spellcheck="false" autocomplete="off" placeholder="e.g. FRIEND_TOKEN">
+        <div id="git-local-token">
+          <label for="git-token">Token variable, for a private repo git can't reach already</label>
+          <input type="text" id="git-token" spellcheck="false" autocomplete="off" placeholder="e.g. FRIEND_TOKEN">
+        </div>
       </details>
-      <div class="hint">It's downloaded to this computer and pulled again every few minutes. Private repos work when git here can already reach them (your saved GitHub login).</div>
+      <div class="hint" id="git-hint">It's downloaded to this computer and pulled again every few minutes. Private repos work when git here can already reach them (your saved GitHub login).</div>
     </div>
-    <div class="pane">
+    <div class="pane" id="pane-name">
       <label for="add-name">Name in the list (optional)</label>
       <input type="text" id="add-name" spellcheck="false" autocomplete="off" placeholder="from the workspace or repo">
     </div>
     <footer>
       <span class="msg" id="dlg-msg"></span>
+      <button id="dlg-lock" hidden title="Forget the password in this browser">Lock</button>
       <button id="dlg-cancel">Cancel</button>
       <button id="dlg-add" class="primary" disabled>Add</button>
     </footer>
@@ -383,8 +395,15 @@ const state = {
 };
 
 // ---------------------------------------------------------------- data
+// On a server, the password is traded for a key that this browser keeps (local viewers need none).
+const editKey = {
+  get: () => localStorage.getItem('wb-edit-key') || '',
+  set: (k) => { k ? localStorage.setItem('wb-edit-key', k) : localStorage.removeItem('wb-edit-key'); },
+};
+const apiHeaders = (more = {}) => ({ 'X-Viewer': '1', ...(editKey.get() ? { 'X-Viewer-Key': editKey.get() } : {}), ...more });
+
 async function loadModels() {
-  const r = await fetch('/api/models');
+  const r = await fetch('/api/models', { headers: apiHeaders() });
   applyModels(await r.json());
 }
 
@@ -398,7 +417,12 @@ function applyModels(j) {
   $('#sync-btn').hidden = !j.hasGit;
   state.editable = !!j.editable;
   state.registry = j.registry || '';
-  $('#add-ws-btn').hidden = !state.editable;
+  state.locked = !!j.locked;          // a server that wants its password first
+  state.server = !j.folders;          // a server adds repos only, and keeps the list itself
+  state.tokens = j.tokens || [];
+  if (state.locked && editKey.get()) editKey.set('');  // the password has changed
+  $('#add-ws-btn').hidden = !(state.editable || state.locked);
+  $('#add-ws-btn').title = state.server ? 'Show another git repo' : 'Show another workspace: a folder on this computer or a git repo';
   renderModelList();
 }
 
@@ -453,7 +477,7 @@ function renderModelList() {
       c.className = 'ws-confirm';
       c.innerHTML = '<div>Remove from the list?</div><div class="why"></div><button class="danger">Remove</button><button>Cancel</button>';
       c.querySelector('.why').textContent = w.kind === 'git'
-        ? 'Its downloaded copy on this computer is deleted. The repo itself is not touched.'
+        ? `Its downloaded copy on ${state.server ? 'the server' : 'this computer'} is deleted. The repo itself is not touched.`
         : 'The folder and its files stay where they are.';
       const [yes, no] = c.querySelectorAll('button');
       yes.onclick = () => removeWorkspace(w);
@@ -470,7 +494,7 @@ function renderModelList() {
   }
   const total = state.workspaces.reduce((n, w) => n + w.models.length, 0);
   if (!state.workspaces.length) {
-    $('#empty').textContent = state.editable ? 'No workspaces yet: click "+ Add workspace" on the left.'
+    $('#empty').textContent = state.editable || state.locked ? 'No workspaces yet: click "+ Add workspace" on the left.'
       : 'No workspaces yet: run `wb view` inside one, or `wb link PATH_OR_GIT_URL`.';
   }
   else if (!total) $('#empty').textContent = 'No models in projects/ yet.';
@@ -1322,12 +1346,14 @@ canvas.addEventListener('wheel', grab, { capture: true, passive: true });
 window.addEventListener('pointermove', wake);
 
 // ---------------------------------------------------------------- adding / removing workspaces
-// Saved in this computer's list of workspaces (workspaces.toml in the workbench config
-// folder), the same list `wb link` edits; never in any repo.
+// The local viewer saves in this computer's list of workspaces (workspaces.toml in the
+// workbench config folder), the same list `wb link` edits. A server asks for its password,
+// takes git repos only and keeps its own list. Neither is ever in a repo.
 const dlg = { open: false, mode: 'folder', path: null, picked: null, busy: false };
 
 function savedWhere() {
-  return 'Saved on this computer only, not in any repo.';
+  if (state.locked) return '';
+  return state.server ? 'Saved on the server, not in any repo.' : 'Saved on this computer only, not in any repo.';
 }
 
 function setDlgMsg(text, err = false) {
@@ -1341,8 +1367,7 @@ function openAddDialog() {
   dlg.open = true;
   $('#dlg-back').hidden = false;
   setDlgMsg(savedWhere());
-  setDlgMode(dlg.mode);
-  if (!dlg.path) browseFolder(null);
+  setDlgMode(state.locked ? 'login' : state.server ? 'git' : dlg.mode === 'login' ? 'folder' : dlg.mode);
 }
 
 function closeAddDialog() {
@@ -1355,16 +1380,35 @@ function setDlgMode(mode) {
   dlg.mode = mode;
   $('#tab-folder').setAttribute('aria-pressed', mode === 'folder');
   $('#tab-git').setAttribute('aria-pressed', mode === 'git');
+  $('#dlg-tabs').hidden = state.server;
+  $('#pane-login').hidden = mode !== 'login';
+  $('#pane-name').hidden = mode === 'login';
+  $('#dlg-lock').hidden = mode === 'login' || !editKey.get() || !state.server;
+  $('#dlg-title').textContent = state.server && mode === 'git' ? 'Add a git repo' : 'Add a workspace';
+  $('#dlg-add').textContent = mode === 'login' ? 'Unlock' : 'Add';
+  $('#git-local-token').hidden = state.server;
+  $('#git-server-token').hidden = !state.server || !state.tokens.length;
+  if (state.server) {
+    $('#git-hint').textContent = "It's downloaded to the server and pulled again every few minutes.";
+    const sel = $('#git-token-sel');
+    const was = sel.value;
+    sel.innerHTML = '';
+    sel.add(new Option('No, anyone can see it', ''));
+    for (const t of state.tokens) sel.add(new Option(`Yes: use the server's ${t.env} for ${t.host}`, t.env));
+    sel.value = [...sel.options].some((o) => o.value === was) ? was : '';
+  }
   $('#pane-folder').hidden = mode !== 'folder';
   $('#pane-git').hidden = mode !== 'git';
   $('#add-name').placeholder = mode === 'git' ? 'from the repo name'
     : (dlg.picked ? dlg.picked.split(/[\\/]/).filter(Boolean).pop() : 'from the workspace');
   updateAddButton();
   if (mode === 'git') $('#git-url').focus();
+  if (mode === 'login') $('#login-pw').focus();
+  if (mode === 'folder' && !dlg.path && dlg.open) browseFolder(null);
 }
 
 function updateAddButton() {
-  const ready = dlg.mode === 'folder' ? !!dlg.picked : !!$('#git-url').value.trim();
+  const ready = dlg.mode === 'folder' ? !!dlg.picked : !!$(dlg.mode === 'login' ? '#login-pw' : '#git-url').value.trim();
   $('#dlg-add').disabled = dlg.busy || !ready;
 }
 
@@ -1428,12 +1472,54 @@ async function browseFolder(path) {
   updateAddButton();
 }
 
+async function unlock() {
+  dlg.busy = true;
+  updateAddButton();
+  setDlgMsg('Checking…');
+  try {
+    const r = await fetch('/api/login', { method: 'POST', body: JSON.stringify({ password: $('#login-pw').value }),
+      headers: apiHeaders({ 'Content-Type': 'application/json' }) });
+    const j = await r.json();
+    if (!r.ok || !j.key) throw new Error(j.error || r.statusText);
+    editKey.set(j.key);
+    $('#login-pw').value = '';
+    await loadModels();
+    setDlgMode('git');
+    setDlgMsg(savedWhere());
+  } catch (e) {
+    setDlgMsg(e.message, true);
+    $('#login-pw').select();
+  } finally {
+    dlg.busy = false;
+    updateAddButton();
+  }
+}
+
+async function lock() {
+  editKey.set('');
+  state.confirmRemove = null;
+  closeAddDialog();
+  await loadModels();
+  toast('Locked: the password is needed again to change the list.');
+}
+
+// the server wants the password (again): ask for it in the dialog
+async function askPassword(why) {
+  editKey.set('');
+  await loadModels();
+  if (!dlg.open) openAddDialog();
+  setDlgMode('login');
+  setDlgMsg(why, true);
+}
+
 async function addWorkspace() {
   if (dlg.busy || $('#dlg-add').disabled) return;
+  if (dlg.mode === 'login') return unlock();
   const body = { name: $('#add-name').value.trim() };
   if (dlg.mode === 'folder') body.target = dlg.picked;
   else Object.assign(body, { target: $('#git-url').value.trim(), branch: $('#git-branch').value.trim(),
-    subdir: $('#git-subdir').value.trim(), token_env: $('#git-token').value.trim() });
+    subdir: $('#git-subdir').value.trim(),
+    token_env: state.server ? $('#git-token-sel').value : $('#git-token').value.trim() });
   dlg.busy = true;
   updateAddButton();
   const btn = $('#dlg-add');
@@ -1441,8 +1527,9 @@ async function addWorkspace() {
   setDlgMsg(dlg.mode === 'git' ? 'Downloading the repo (a big one can take a minute)…' : '');
   try {
     const r = await fetch('/api/workspaces/add', { method: 'POST', body: JSON.stringify(body),
-      headers: { 'X-Viewer': '1', 'Content-Type': 'application/json' } });
+      headers: apiHeaders({ 'Content-Type': 'application/json' }) });
     const j = await r.json();
+    if (r.status === 401) { dlg.busy = false; await askPassword(j.error); return; }
     if (!r.ok || !j.ok) throw new Error(j.error || r.statusText);
     dlg.busy = false;
     closeAddDialog();
@@ -1456,7 +1543,7 @@ async function addWorkspace() {
     setDlgMsg(e.message, true);
   } finally {
     dlg.busy = false;
-    btn.textContent = 'Add';
+    btn.textContent = dlg.mode === 'login' ? 'Unlock' : 'Add';
     updateAddButton();
   }
 }
@@ -1464,8 +1551,9 @@ async function addWorkspace() {
 async function removeWorkspace(w) {
   state.confirmRemove = null;
   try {
-    const r = await fetch(`/api/workspaces/remove?ws=${encodeURIComponent(w.id)}`, { method: 'POST', headers: { 'X-Viewer': '1' } });
+    const r = await fetch(`/api/workspaces/remove?ws=${encodeURIComponent(w.id)}`, { method: 'POST', headers: apiHeaders() });
     const j = await r.json();
+    if (r.status === 401) return askPassword(j.error);
     if (!r.ok || !j.ok) throw new Error(j.error || r.statusText);
     if (state.ws === w.id && state.file) {
       // its model was on screen: start the page over without it
@@ -1489,6 +1577,9 @@ $('#tab-folder').onclick = () => setDlgMode('folder');
 $('#tab-git').onclick = () => setDlgMode('git');
 $('#dlg-add').onclick = addWorkspace;
 $('#git-url').oninput = updateAddButton;
+$('#login-pw').oninput = updateAddButton;
+$('#pane-login').onsubmit = (ev) => { ev.preventDefault(); addWorkspace(); };
+$('#dlg-lock').onclick = lock;
 $('#fb-path').onkeydown = (ev) => { if (ev.key === 'Enter') browseFolder($('#fb-path').value.trim()); };
 for (const id of ['git-url', 'git-branch', 'git-subdir', 'git-token', 'add-name']) {
   $('#' + id).addEventListener('keydown', (ev) => { if (ev.key === 'Enter') addWorkspace(); });
@@ -1515,7 +1606,7 @@ $('#sync-btn').onclick = async () => {
   btn.disabled = true;
   btn.textContent = '↻ Syncing…';
   try {
-    const r = await fetch('/api/sync', { method: 'POST', headers: { 'X-Viewer': '1' } });
+    const r = await fetch('/api/sync', { method: 'POST', headers: apiHeaders() });
     const j = await r.json();
     applyModels(j);
     const failed = (j.workspaces || []).filter((w) => w.kind === 'git' && w.error);

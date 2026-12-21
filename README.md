@@ -150,7 +150,8 @@ wb links
 
 `ghcr.io/ghostlyinfluence/openscad-workbench` runs the viewer on a home server: it pulls the
 git repos you list, renders with a bundled OpenSCAD development snapshot, and serves port 8765
-read-only (no buttons that open apps). There is no login: keep it on your own network or VPN.
+read-only (no buttons that open apps). There is no login for looking: keep it on your own
+network or VPN.
 
 ```toml
 # workspaces.toml
@@ -169,6 +170,7 @@ podman run -d --name openscad-workbench -p 8765:8765 \
   -v ./workspaces.toml:/config/workspaces.toml:ro,Z \
   -v wb-data:/data:Z \
   -e GITHUB_TOKEN=github_pat_... \
+  -e WB_EDIT_PASSWORD=... \
   ghcr.io/ghostlyinfluence/openscad-workbench:latest
 ```
 
@@ -176,8 +178,16 @@ For a private repo, make a fine-grained GitHub token with read-only *Contents* a
 that repo. Folders can be mounted too (`-v /srv/models:/models:ro` and `path = "/models"`).
 `/api/health` answers 200 when OpenSCAD works. A new image is published on every push to `main`.
 
+**Adding repos from the page.** Set `WB_EDIT_PASSWORD` (8 characters or more) and the page gets
+**+ Add workspace** there too: it asks for the password once per browser, then takes git
+addresses (`https://` only, no folders). Without the variable, the list can't be changed from
+the page. What you add is kept in the data volume (`/data/added-workspaces.toml`), apart from
+your `workspaces.toml`, and only those get a **✕**. A private repo can use a token from your
+`workspaces.toml`, for the same host only. Over plain `http://` the password crosses your
+network unencrypted, so don't reuse one that matters.
+
 `wb view --host 0.0.0.0` does the same without a container: the viewer is reachable from other
-devices, with the app buttons turned off.
+devices, with the app buttons turned off, and `WB_EDIT_PASSWORD` works the same way.
 
 ```openscad
 include <BOSL2/std.scad>

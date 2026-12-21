@@ -1,8 +1,9 @@
 # openscad-workbench viewer for a server.
 #
 # Shows the workspaces listed in /config/workspaces.toml: git repos it pulls every few
-# minutes, and/or folders mounted into the container. No login: keep it on your own
-# network (or VPN). The page can't open apps here; it only views.
+# minutes, and/or folders mounted into the container. No login for looking: keep it on your
+# own network (or VPN). The page can't open apps here. With WB_EDIT_PASSWORD set (in
+# token.env below), the page can also add git repos; those are kept in /data.
 #
 #   podman run -d -p 8765:8765 \
 #     -v ./workspaces.toml:/config/workspaces.toml:ro,Z \
@@ -39,6 +40,7 @@ USER wb
 ENV OPENSCAD=/usr/bin/openscad-nightly \
     WB_CACHE_DIR=/data \
     WB_CONFIG_DIR=/config \
+    WB_ADDED_FILE=/data/added-workspaces.toml \
     PYTHONUNBUFFERED=1
 VOLUME /data
 EXPOSE 8765

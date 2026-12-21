@@ -223,5 +223,142 @@ class EditFromPageTest(TempConfig):
             server.server_close()
 
 
+class ServerEditTest(TempConfig):
+    """Adding repos from a server's page: with a password, git over http(s) only."""
+    PW = "correct horse"
+
+    def setUp(self):
+        super().setUp()
+        from openscad_workbench import viewer
+        self.vmod = viewer
+        self.config = [sources.Source(name="mine", path=str(self.mine)),
+                       sources.Source(name="private", git="https://github.com/me/private.git", token_env="GH_TOKEN")]
+        self.added = self.dir / "data" / "added.toml"
+        self.v = viewer.Viewer(self.config, actions=False, registry=self.added, password=self.PW)
+
+    def test_off_without_password(self):
+        v = self.vmod.Viewer(self.config, actions=False, registry=self.added)
+        info = v.info("anything")
+        self.assertFalse(info["editable"] or info["locked"])
+        with self.assertRaises(PermissionError):
+            v.login("anything")
+        with self.assertRaises(PermissionError):
+            v.add_source("https://github.com/a/b")
+
+    def test_password_unlocks(self):
+        locked = self.v.info()
+        self.assertTrue(locked["locked"])
+        self.assertFalse(locked["editable"])
+        self.assertEqual((locked["registry"], locked["tokens"]), (None, []))
+        with mock.patch.object(self.vmod.time, "sleep") as slept:
+            self.assertIsNone(self.v.login("wrong"))
+        slept.assert_called_once_with(1)
+        key = self.v.login(self.PW)
+        self.assertNotIn(self.PW, key)
+        info = self.v.info(key)
+        self.assertTrue(info["editable"])
+        self.assertFalse(info["locked"] or info["folders"])
+        self.assertEqual(info["tokens"], [{"env": "GH_TOKEN", "host": "github.com"}])
+        self.assertTrue(self.v.info(key + "0")["locked"])
+        with self.assertRaises(PermissionError):
+            self.v.browse(None)  # a server's folders stay private, unlocked or not
+
+    def test_only_safe_repos(self):
+        for bad in (str(self.mine), self.mine.as_uri(), "git@github.com:a/b.git", "ssh://git@github.com/a/b",
+                    "ext::sh -c id .git", "--upload-pack=id.git", "https://me:secret@github.com/a/b.git",
+                    "https://github.com\\@evil.example/a.git", "https://github.com/a b.git"):
+            with self.subTest(bad), self.assertRaises(ValueError), \
+                    mock.patch.object(sources.Source, "sync", side_effect=AssertionError("tried to download")):
+                self.v.add_source(bad)
+        # the server's token only goes to the host its own config uses it with
+        for url, env in (("https://evil.example/a.git", "GH_TOKEN"), ("http://github.com/a/b.git", "GH_TOKEN"),
+                         ("https://github.com.evil.example/a.git", "GH_TOKEN"),
+                         ("https://github.com/a/b.git", "WB_EDIT_PASSWORD")):
+            with self.subTest(url), self.assertRaisesRegex(ValueError, "no token"):
+                self.v.add_source(url, token_env=env)
+
+    @unittest.skipUnless(HAS_GIT, "needs git")
+    def test_added_repo_is_kept_apart_from_the_config(self):
+        friend = self.dir / "friend"
+        scaffold.init_workspace(friend, "bambu-x1c", name="friend")
+        git("init", "-q", "-b", "main", cwd=friend)
+        git("add", "-A", cwd=friend)
+        git("commit", "-q", "-m", "one", cwd=friend)
+        with mock.patch.object(self.v, "_check_server_repo"):  # stands in for an https:// address
+            self.v.add_source(friend.as_uri(), name="friend")
+        self.assertEqual([s.name for s in sources.load(self.added)], ["friend"])
+        key = self.v.login(self.PW)
+        self.assertEqual({w["id"]: w["removable"] for w in self.v.info(key)["workspaces"]},
+                         {"mine": False, "private": False, "friend": True})
+        self.assertFalse(any(w["removable"] for w in self.v.info()["workspaces"]))
+        with self.assertRaisesRegex(ValueError, "server's own config"):
+            self.v.remove_source("mine")
+        # a restart shows the config's list plus the added ones
+        names = [s.name for s in cli._with_added(self.config, self.added)]
+        self.assertEqual(names, ["mine", "private", "friend"])
+        self.added.write_text("not toml [", encoding="utf-8")
+        with mock.patch("sys.stderr"):
+            self.assertEqual(cli._with_added(self.config, self.added), self.config)
+
+    def test_over_http(self):
+        import http.client
+        import json
+        import threading
+        server = self.vmod.open_server("127.0.0.1", 0)
+        server.viewer = self.v
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        def post(path, body=None, **headers):
+            c = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=20)
+            c.request("POST", path, body=json.dumps(body or {}), headers={"Host": "3d.home", "X-Viewer": "1", **headers})
+            r = c.getresponse()
+            out = r.status, json.loads(r.read())
+            c.close()
+            return out
+
+        try:
+            with mock.patch.object(self.vmod.time, "sleep"):
+                self.assertEqual(post("/api/login", {"password": "nope"})[0], 401)
+            status, j = post("/api/login", {"password": self.PW})
+            self.assertEqual(status, 200)
+            self.assertEqual(post("/api/workspaces/add", {"target": "https://github.com/a/b"})[0], 401)
+            self.assertEqual(post("/api/workspaces/remove?ws=mine")[0], 401)
+            self.assertEqual(post("/api/workspaces/remove?ws=mine", **{"X-Viewer-Key": "bad"})[0], 401)
+            self.assertEqual(post("/api/workspaces/remove?ws=mine", **{"X-Viewer-Key": j["key"]})[0], 400)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_view_command(self):
+        """What `wb view` passes on: a server gets the password (once), the local viewer ignores it."""
+        cfg = self.dir / "server.toml"
+        sources.save([sources.Source(name="srv", path=str(self.mine))], cfg)
+        added = self.dir / "cfg" / "added-workspaces.toml"
+
+        def run(password, *argv):
+            with mock.patch.dict(os.environ, {"WB_EDIT_PASSWORD": password}), \
+                    mock.patch.object(self.vmod, "serve", return_value=0) as serve, mock.patch("sys.stderr"):
+                with self.assertRaises(SystemExit) as done:
+                    cli.main(["view", "--no-open", "--config", str(cfg), *argv])
+                self.assertEqual(done.exception.code, 0)
+                self.assertNotIn("WB_EDIT_PASSWORD", os.environ)
+            return serve.call_args.kwargs
+
+        kw = run(self.PW, "--host", "0.0.0.0", "--read-only")
+        self.assertEqual((kw["password"], kw["registry"]), (self.PW, added))
+        self.assertFalse(run("short", "--host", "0.0.0.0")["password"])
+        kw = run(self.PW)
+        self.assertEqual((kw["password"], kw["registry"]), (None, cfg))
+
+
+class GitArgumentsTest(unittest.TestCase):
+    def test_nothing_git_would_read_as_an_option(self):
+        for kw in ({"branch": "--upload-pack=id"}, {"subdir": "../../etc"}, {"subdir": "/etc"},
+                   {"subdir": "a/../../b"}, {"subdir": "C:\\x"}):
+            with self.subTest(kw), self.assertRaises(ValueError):
+                sources.make_source("https://github.com/a/b.git", **kw)
+        self.assertEqual(sources.make_source("https://github.com/a/b.git", subdir="models/x1c").subdir, "models/x1c")
+
+
 if __name__ == "__main__":
     unittest.main()

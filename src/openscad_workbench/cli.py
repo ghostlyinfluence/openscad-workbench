@@ -7,6 +7,7 @@
   wb check [paths]                    strict: warnings, errors or parts too big for the bed fail
   wb watch FILE                       rebuild on every save
   wb view [PATH|GIT_URL ...]          3D viewer in the browser for this workspace and the linked ones
+  wb video FILE                       the viewer's demo tour as an MP4 to share
   wb link PATH|GIT_URL                add a folder or git repo to the viewer (and to -C NAME)
   wb unlink NAME / wb links           remove one / list them
   wb sync [NAME]                      download the latest version of linked git workspaces
@@ -36,7 +37,7 @@ from pathlib import Path
 from . import __version__, apps, build, scaffold, sources
 from .build import C_DIM, C_GRN, C_OFF, C_RED, C_YEL
 from .sources import Source
-from .workspace import KIT_SCAD, WorkspaceError, find_workspace, read_deps
+from .workspace import KIT_SCAD, WorkspaceError, find_workspace, has_assembly, parts_of, read_deps
 
 
 def _ws(args, files=()):
@@ -186,6 +187,37 @@ def cmd_view(args):
     return serve(srcs, port=args.port, host=args.host, open_browser=not args.no_open,
                  read_only=args.read_only, refresh_minutes=args.refresh, exact_port=not local,
                  registry=registry, password=password if server else None)
+
+
+def cmd_video(args):
+    from . import video
+    ws = _ws(args, [args.file])
+    src = Path(args.file).resolve()
+    if not ws.is_model(src) or not src.exists():
+        raise ValueError(f"not a model in this workspace: {args.file}")
+    view = args.view or ("assembly" if has_assembly(src) else "all")
+    known = ["all", *(["assembly"] if has_assembly(src) else []), *(f"part:{p}" for p in parts_of(src))]
+    if view not in known:
+        raise ValueError(f"no view {view!r} here; pick from: {', '.join(known)}")
+    if not 1 <= args.fps <= 60:
+        raise ValueError("--fps goes from 1 to 60")
+    out = Path(args.output) if args.output else ws.cache / "videos" / f"{src.stem}-{view.replace('part:', '')}.mp4"
+    if out.suffix.lower() != ".mp4":
+        raise ValueError("the output is an MP4: give -o a name that ends in .mp4")
+    live = sys.stdout.isatty()
+
+    def progress(n, total):
+        if live and total:
+            print(f"\r{C_DIM}frame {n} of {total}{C_OFF}", end="", flush=True)
+
+    print(f"drawing {ws.rel(src)} ({view}); this can take a while", flush=True)
+    try:
+        frames, seconds = video.make(ws, src, view, out.resolve(), video.parse_size(args.size), args.fps, progress)
+    finally:
+        if live:
+            print("\r" + " " * 40 + "\r", end="")
+    print(f"{C_GRN}ok{C_OFF}   {out}  ({seconds:.0f} s, {frames} frames, {out.stat().st_size / 1e6:.1f} MB)")
+    return 0
 
 
 def _with_added(srcs: list[Source], registry: Path) -> list[Source]:
@@ -420,6 +452,13 @@ def build_parser():
     vw.add_argument("--read-only", action="store_true", help="no buttons that open OpenSCAD or Bambu Studio, and no adding workspaces "
                          "from the page without WB_EDIT_PASSWORD")
 
+    vd = sub.add_parser("video", help="the viewer's demo tour as an MP4")
+    vd.add_argument("file")
+    vd.add_argument("--view", help="all, assembly or part:NAME (default: the assembly if there is one)")
+    vd.add_argument("-o", "--output", metavar="FILE", help="where to save it (default: .cache/videos/)")
+    vd.add_argument("--size", default="1920x1080", metavar="WxH")
+    vd.add_argument("--fps", type=int, default=30, help="frames per second (default 30)")
+
     g = sub.add_parser("gui", help="open in OpenSCAD with the libraries on its path")
     g.add_argument("file")
 
@@ -450,7 +489,7 @@ def build_parser():
 
 HANDLERS = {
     "init": cmd_init, "printers": cmd_printers, "new": cmd_new, "build": cmd_build, "views": cmd_views,
-    "check": cmd_check, "index": cmd_index, "watch": cmd_watch, "view": cmd_view, "gui": cmd_gui,
+    "check": cmd_check, "index": cmd_index, "watch": cmd_watch, "view": cmd_view, "video": cmd_video, "gui": cmd_gui,
     "bambu": cmd_bambu, "save": cmd_save, "vscode": cmd_vscode, "doctor": cmd_doctor,
     "link": cmd_link, "unlink": cmd_unlink, "links": cmd_links, "sync": cmd_sync,
 }

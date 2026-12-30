@@ -109,6 +109,7 @@ folder; leaving it out means every project.
 | `wb new "wall hook"` | `projects/wall-hook/` from a template |
 | `wb watch FILE` | rebuild on every save |
 | `wb views FILE` | iso / front / right / top PNGs into `.cache/views/` |
+| `wb video FILE` | the viewer's demo tour as an MP4 to share (see [3D viewer](#3d-viewer)) |
 | `wb gui FILE` | open in the OpenSCAD app with the libraries on its path |
 | `wb bambu FILE` | open the print layout in Bambu Studio, each part its own object |
 | `wb save -m "message"` | build, commit everything, push |
@@ -228,11 +229,15 @@ Pick a project on the left, then a view: **Assembly** (if the model has `show_as
 - Save the `.scad` file in any editor and the view updates in about a second, keeping your camera.
 - OpenSCAD errors and warnings appear at the bottom; the last good version stays on screen.
 - **Open in** sends the model to the OpenSCAD app or Bambu Studio.
-- **Demo** (or key P) plays a guided tour: a full spin, front / side / top, a cut through the
+- **Demo** (or key P) plays a guided tour: an assembly put together piece by piece, a full spin, front / side / top, a cut through the
   middle, layer by layer (print views), then each part in turn. Click the model or press Space to
   pause and look around; Esc stops. Speed, Loop and Hide panels are in the right panel.
 - **Record video** plays the tour once and saves it with titles to your Downloads folder
   (MP4 in Safari and recent Chrome, WebM otherwise). Keep the tab in front while it records.
+- `wb video FILE` makes the same video from the terminal, as an MP4 in `.cache/videos/`. It draws one frame at
+  a time in a hidden browser, so it stays smooth on a slow computer (without a graphics card a
+  one-minute video can take half an hour; `--fps 15` or a smaller `--size` is quicker). `--view`, `--size 1080x1920`, `--fps` and `-o FILE` change what it makes. It needs
+  Chrome, Chromium, Edge or Firefox (`WB_BROWSER` picks one) and [ffmpeg](https://ffmpeg.org) (`FFMPEG`).
 
 With several workspaces, the left column groups projects by workspace (click a name to fold it)
 and shows its printer, or when a git workspace was last pulled. **Sync** pulls them now.

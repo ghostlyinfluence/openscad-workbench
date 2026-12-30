@@ -156,6 +156,34 @@ def bambu_command() -> list[str] | None:
     return None
 
 
+# ---------------------------------------------------------------- browser (for `wb video`)
+
+def _browser_candidates():
+    if os.environ.get("WB_BROWSER"):
+        yield os.environ["WB_BROWSER"]
+        return
+    if IS_MAC:
+        for name in ("Google Chrome", "Chromium", "Microsoft Edge"):
+            for base in ("/Applications", _home("Applications")):
+                yield f"{base}/{name}.app/Contents/MacOS/{name}"
+        yield "/Applications/Firefox.app/Contents/MacOS/firefox"
+    elif IS_WIN:
+        dirs = _program_dirs() + ([os.environ["LOCALAPPDATA"]] if os.environ.get("LOCALAPPDATA") else [])
+        for tail in (("Google", "Chrome", "Application", "chrome.exe"), ("Microsoft", "Edge", "Application", "msedge.exe"),
+                     ("Mozilla Firefox", "firefox.exe")):
+            for base in dirs:
+                yield os.path.join(base, *tail)
+    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "firefox"):
+        found = shutil.which(name)
+        if found:
+            yield found
+
+
+def browser_path() -> str | None:
+    """A browser that can draw the viewer page without a window. WB_BROWSER overrides the search."""
+    return next((c for c in _browser_candidates() if os.path.isfile(c)), None)
+
+
 # ---------------------------------------------------------------- launching
 
 def launch(cmd: list[str], env=None) -> None:

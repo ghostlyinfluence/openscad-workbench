@@ -16,6 +16,8 @@ forward-slash paths (`Workspace.rel`) in anything shown or linked. User is new t
   (DNS rebinding). Servers (--host 0.0.0.0, --read-only) only view, unless WB_EDIT_PASSWORD is set:
   then POST `/api/login` trades it for a key (X-Viewer-Key) and the page can add https git repos only, kept in
   `sources.added_file()`. A server's tokens may only go to the host its own config pairs them with.
+- `video.py`: `wb video`. A private server (VideoHandler, one-time key) opens viewer.html with `video=` in the hash in a
+  headless browser; the page steps the demo tour at a fixed 1/fps and posts JPEG frames; ffmpeg (or GStreamer) joins them.
 - `Containerfile` + `.github/workflows/ci.yml`: server image (OpenSCAD nightly from OBS), smoke-tested in CI, published to ghcr.io from main.
 - `scaffold.py` + `templates/`: `wb init`, `wb new`, `wb vscode`. `templates/workspace/README.md`, `CLAUDE.md`
   and `workbench.toml` are string.Template files ($name, $printer).

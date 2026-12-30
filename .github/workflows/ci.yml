@@ -37,7 +37,7 @@ jobs:
           curl -fsSL "$repo/Release.key" | sudo gpg --dearmor -o /usr/share/keyrings/openscad-nightly.gpg
           echo "deb [signed-by=/usr/share/keyrings/openscad-nightly.gpg] $repo/ /" | sudo tee /etc/apt/sources.list.d/openscad-nightly.list
           for try in 1 2 3 4 5; do
-            sudo apt-get update -q && sudo apt-get install -y -q openscad-nightly xvfb && break
+            sudo apt-get update -q && sudo apt-get install -y -q openscad-nightly xvfb ffmpeg && break
             [ "$try" = 5 ] && exit 1; echo "retrying (package mirror busy?)"; sleep 30
           done
           openscad-nightly --version

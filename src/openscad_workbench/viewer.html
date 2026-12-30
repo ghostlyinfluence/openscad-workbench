@@ -332,6 +332,17 @@
   </aside>
 </div>
 
+<script>
+// `wb video` has no window to show an error in: report it (no WebGL, three.js not downloaded, ...)
+{
+  const key = new URLSearchParams(location.hash.slice(1)).get('video');
+  const report = (m) => fetch(`/api/video/fail?key=${encodeURIComponent(key)}`, { method: 'POST', body: String(m) });
+  if (key) {
+    window.addEventListener('error', (e) => report(e.message || `could not load ${e.target.src || 'three.js (is this computer online?)'}`), true);
+    window.addEventListener('unhandledrejection', (e) => report(e.reason?.message || e.reason));
+  }
+}
+</script>
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -544,7 +555,7 @@ function select(file, view, ws = state.ws) {
   const m = state.models.find((x) => x.file === file);
   document.title = `${m ? m.name : file} · ${view} — ${state.workspace}`;
   renderModelList();
-  loadMesh();
+  return loadMesh();
 }
 
 async function loadMesh() {
@@ -1063,6 +1074,95 @@ function setSpot(key) {
   }
 }
 
+// ---- "Putting it together": the pieces of an assembly arrive one by one, biggest first
+function loosePieces(entry) {
+  // triangles that share a corner belong together; split the mesh into those groups
+  const v = entry.vertices, ix = entry.indices, root = new Int32Array(v.length / 3);
+  for (let i = 0; i < root.length; i++) root[i] = i;
+  const find = (i) => { while (root[i] !== i) { root[i] = root[root[i]]; i = root[i]; } return i; };
+  for (let i = 0; i < ix.length; i += 3) {
+    const a = find(ix[i]);
+    root[find(ix[i + 1])] = a;
+    root[find(ix[i + 2])] = a;
+  }
+  const pieces = new Map();
+  for (let i = 0; i < ix.length; i += 3) {
+    const r = find(ix[i]);
+    if (!pieces.has(r)) pieces.set(r, { indices: [], box: new THREE.Box3() });
+    const p = pieces.get(r);
+    for (let k = 0; k < 3; k++) {
+      const j = ix[i + k];
+      p.indices.push(j);
+      p.box.expandByPoint(new THREE.Vector3(v[3 * j], v[3 * j + 1], v[3 * j + 2]));
+    }
+  }
+  return [...pieces.values()];
+}
+
+function putTogether(base) {
+  const whole = state.bbox.getSize(new THREE.Vector3()), mid = state.bbox.getCenter(new THREE.Vector3());
+  const span = whole.length(), list = [];
+  for (const g of visibleGroups()) {
+    const { part, front } = g.userData;
+    const loose = loosePieces(part.entry), small = { indices: [], box: new THREE.Box3() };
+    for (const p of loose) {  // letters, screws and other crumbs of one colour travel together
+      if (p.box.getSize(new THREE.Vector3()).length() >= span * 0.06) { list.push({ ...p, front }); continue; }
+      for (const i of p.indices) small.indices.push(i);
+      small.box.union(p.box);
+    }
+    if (small.indices.length) list.push({ ...small, front, last: true });
+  }
+  if (list.length < 2) return [];
+  const sizeOf = (p) => p.box.getSize(new THREE.Vector3()).length();
+  list.sort((a, b) => (!!a.last - !!b.last) || sizeOf(b) - sizeOf(a));
+  const each = 1.1, dur = THREE.MathUtils.clamp(list.length * 0.45, 3, 12) + each;
+  const group = new THREE.Group();
+  return [{ title: 'Putting it together', dur,
+    begin() {
+      this.base = base();
+      list.forEach((p, i) => {
+        const geom = new THREE.BufferGeometry();
+        geom.setAttribute('position', p.front.geometry.getAttribute('position'));
+        geom.setIndex(p.indices);
+        const mesh = new THREE.Mesh(geom, p.front.material.clone());
+        const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geom, 28),
+          new THREE.LineBasicMaterial({ color: 0x0b0d10, transparent: true, opacity: 0.6 }));
+        edges.visible = state.edges;
+        p.group = new THREE.Group();
+        p.group.add(mesh, edges);
+        // come in along the direction in which the piece sits furthest from the middle
+        const off = p.box.getCenter(new THREE.Vector3()).sub(mid).divide(whole);
+        const axis = ['z', 'y', 'x'].reduce((a, b) => (Math.abs(off[b]) > Math.abs(off[a]) + 0.02 ? b : a));
+        p.from = new THREE.Vector3();
+        p.from[axis] = (off[axis] < -0.02 ? -1 : 1) * span * 0.45;
+        p.start = (dur - each) * i / Math.max(1, list.length - 1);
+        group.add(p.group);
+      });
+      scene.add(group);
+      modelGroup.visible = false;
+      this.update(0);
+    },
+    update(u) {
+      for (const p of list) {
+        const k = THREE.MathUtils.clamp((u * dur - p.start) / (each * 0.9), 0, 1);
+        const [mesh, edges] = p.group.children, solid = Math.min(1, k * 4);
+        p.group.visible = k > 0;
+        p.group.position.copy(p.from).multiplyScalar(Math.pow(1 - k, 3));
+        if (mesh.material.transparent !== solid < 1) { mesh.material.transparent = solid < 1; mesh.material.needsUpdate = true; }
+        mesh.material.opacity = solid;
+        edges.material.opacity = 0.6 * solid;
+      }
+    },
+    pose(u) {  // step back while the pieces fly, end where the next shot starts
+      return { ...this.base, az: this.base.az - 0.5 * Math.sin(Math.PI * easeSine(u)), dist: this.base.dist * (1 + 0.22 * Math.sin(Math.PI * u)) };
+    },
+    end() {
+      modelGroup.visible = true;
+      scene.remove(group);
+      disposeGroup(group);
+    } }];
+}
+
 function buildTour() {
   const iso = VIEW_DIRS.iso;
   const isoPolar = poseAlong(iso).polar;
@@ -1089,6 +1189,7 @@ function buildTour() {
 
   const steps = [
     fly('Overview', isoSpin, 1.6, 0.6),
+    ...(state.view === 'assembly' ? putTogether(isoSpin) : []),
     { title: 'All the way around', dur: 10,
       begin() { this.base = isoSpin(); },
       pose(u) { return { ...this.base, az: this.base.az + 2 * Math.PI * easeSine(u) }; } },
@@ -1309,8 +1410,7 @@ function pill(ctx, text, x, y, size, center) {
   ctx.fillText(text, left + padX, top + h / 2);
 }
 
-function drawRecordFrame() {
-  const { rc, ctx } = demo.rec;
+function drawRecordFrame({ rc, ctx }) {
   ctx.drawImage(canvas, 0, 0, rc.width, rc.height);
   const s = rc.height / 1080;
   const m = state.models.find((x) => x.file === state.file);
@@ -1318,6 +1418,39 @@ function drawRecordFrame() {
   const where = state.workspaces.length > 1 ? `${state.workspace} / ${m?.project}` : m?.project;
   if (m) pill(ctx, `${where} · ${v ? v.label : state.view}`, 36 * s, 36 * s, 30 * s, false);
   if (demo.caption) pill(ctx, demo.caption, rc.width / 2, rc.height - 48 * s, 34 * s, true);
+}
+
+// ---- `wb video`: the same tour, one frame at a time at a fixed step, each sent to the command.
+// Nothing is skipped on a slow computer; it only takes longer.
+const video = { key: new URLSearchParams(location.hash.slice(1)).get('video') };
+
+async function videoPost(what, query = '', body = '') {
+  const r = await fetch(`/api/video/${what}?key=${encodeURIComponent(video.key)}${query}`, { method: 'POST', body });
+  if (!r.ok) throw new Error((await r.json()).error || r.statusText);
+}
+
+async function renderVideo(params) {
+  const [w, h] = params.get('size').split('x').map(Number), fps = +params.get('fps');
+  if (!state.bbox) throw new Error([...$('#messages').children].map((m) => m.textContent.trim()).join('\n') || 'the model has nothing to show');
+  renderer.setPixelRatio(1);
+  renderer.setSize(w, h, false);
+  persp.aspect = w / h;
+  persp.updateProjectionMatrix();
+  const rc = document.createElement('canvas');
+  rc.width = w;
+  rc.height = h;
+  const ctx = rc.getContext('2d', { willReadFrequently: true });
+  demo.loop = false;
+  await startDemo();
+  const total = Math.ceil(demo.steps.reduce((n, s) => n + s.dur, 0) * fps);
+  for (let n = 0; demo.active; n++) {
+    aimHeadlight();
+    renderer.render(scene, camera);
+    drawRecordFrame({ rc, ctx });
+    const jpg = await new Promise((resolve) => rc.toBlob(resolve, 'image/jpeg', 0.95));
+    await videoPost('frame', `&n=${n}&of=${total}`, jpg);
+    demoTick(1 / fps);
+  }
 }
 
 $('#t-demo').onclick = () => startDemo();
@@ -1622,6 +1755,7 @@ $('#sync-btn').onclick = async () => {
 
 // ---------------------------------------------------------------- loop
 new ResizeObserver(() => {
+  if (video.key) return;  // the video has its own size
   const w = stage.clientWidth, h = stage.clientHeight;
   renderer.setSize(w, h, false);
   persp.aspect = w / h;
@@ -1629,14 +1763,18 @@ new ResizeObserver(() => {
   resizeOrtho();
 }).observe(stage);
 
+function aimHeadlight() {
+  headlight.position.copy(camera.position);
+  headlight.target.position.copy(controls.target);
+}
+
 let lastTime = performance.now();
 function frame(now = performance.now()) {
   const dt = Math.min(0.1, Math.max(0, (now - lastTime) / 1000));  // seconds; capped so a stall doesn't jump
   lastTime = now;
   if (demo.active && !demo.paused) demoTick(dt);
   else controls.update();
-  headlight.position.copy(camera.position);
-  headlight.target.position.copy(controls.target);
+  aimHeadlight();
   const pts = state.measure.pts;
   const label = $('#measure-label');
   if (pts.length === 2) {
@@ -1650,22 +1788,33 @@ function frame(now = performance.now()) {
     label.hidden = true;
   }
   renderer.render(scene, camera);
-  if (demo.rec) drawRecordFrame();
+  if (demo.rec) drawRecordFrame(demo.rec);
   requestAnimationFrame(frame);
 }
 
 // ---------------------------------------------------------------- start
 await loadModels();
-connectEvents();
+if (!video.key) connectEvents();
 const hash = new URLSearchParams(location.hash.slice(1));
 const allModels = state.workspaces.flatMap((w) => w.models);
 const fromHash = allModels.find((m) => m.file === hash.get('file') && (!hash.get('ws') || m.ws === hash.get('ws')));
 if (fromHash) {
-  select(fromHash.file, fromHash.views.some((v) => v.id === hash.get('view')) ? hash.get('view') : fromHash.views[0].id, fromHash.ws);
+  const loaded = select(fromHash.file, fromHash.views.some((v) => v.id === hash.get('view')) ? hash.get('view') : fromHash.views[0].id, fromHash.ws);
+  if (video.key) await loaded;
 } else if (allModels.length) {
   $('#empty').textContent = 'Pick a model on the left.';
 }
-frame();
+if (video.key) {
+  try {
+    await renderVideo(hash);
+    await videoPost('done');
+  } catch (e) {
+    await videoPost('fail', '', e.message).catch(() => {});
+  }
+  window.close();
+} else {
+  frame();
+}
 window.viewer = { state, setView, select, camera: () => camera,
   demo: { start: startDemo, stop: stopDemo, pause: pauseDemo, tick: demoTick, state: demo } };  // handy from the console
 </script>
